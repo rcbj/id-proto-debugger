@@ -393,7 +393,12 @@ async function verifyJWT() {
 
 // Decrypt and signature are section 4 steps. Both stay off until the
 // matching checkbox is on. A failed decrypt stops the claim checks:
-// the outer JWE header is not the access token's claims.
+// the outer JWE header is not the access token's claims. The SIGNATURE
+// applies to every purpose since #619: it came in with the RFC 9068
+// options and was gated with them, so Claims Validation of an ID Token
+// could end "All checks passed" without its signature, which OpenID
+// Connect Core 3.1.3.7 makes a client's first check. Decrypt stays the
+// access token's.
 async function prepareRfc9068Token(results, jwt_, purpose) {
   log.debug("Entering prepareRfc9068Token().");
   var apply = purpose === "oauth2_access_token";
@@ -431,25 +436,23 @@ async function prepareRfc9068Token(results, jwt_, purpose) {
     }
   }
   var verified = false;
+  var cite = purpose === "oauth2_access_token" ? "RFC 9068 §4" :
+      purpose === "oidc_id_token" ? "OpenID Connect Core §3.1.3.7" :
+      "RFC 7519 §7.2";
   if (rfc9068Checked("rfc9068_verify")) {
-    if (!apply) {
-      results.push("SKIP  signature: Applies when JWT Purpose is " +
-          "OAuth2 Access Token (RFC 9068).");
+    var verdict = await verifyCompact(token);
+    writeSignatureOutput(verdict);
+    verified = verdict.valid;
+    if (verdict.valid) {
+      results.push("PASS  signature: Verified (" + cite + ").");
     } else {
-      var verdict = await verifyCompact(token);
-      writeSignatureOutput(verdict);
-      verified = verdict.valid;
-      if (verdict.valid) {
-        results.push("PASS  signature: Verified (RFC 9068 §4).");
-      } else {
-        results.push("FAIL  signature: " +
-            (verdict.reason || "signature invalid") +
-            " (RFC 9068 §4).");
-      }
+      results.push("FAIL  signature: " +
+          (verdict.reason || "signature invalid") +
+          " (" + cite + ").");
     }
-  } else if (apply) {
+  } else {
     results.push(rfc9068.formatFinding(
-        rfc9068.signatureNotVerifiedFinding()));
+        rfc9068.signatureNotVerifiedFinding(purpose)));
   }
   log.debug("Leaving prepareRfc9068Token().");
   return { jwt: token, stop: false, verified: verified };
@@ -961,11 +964,12 @@ async function validateClaims() {
   const failCount = results.filter(r => r.startsWith('FAIL')).length;
   var output = results.join('\n');
   if (ageLine) output += '\n\n' + ageLine;
-  // A clean result names what it left out: an access token's signature
-  // (RFC 9068 §4), and an iss or aud that was present with nothing to
-  // compare it with. The workflow rows count as a comparison.
+  // A clean result names what it left out: the signature (RFC 9068 §4
+  // for an access token, OpenID Connect Core 3.1.3.7 for an ID Token,
+  // and every purpose since #619), and an iss or aud that was present
+  // with nothing to compare it with. The workflow rows count as one.
   var notChecked = [];
-  if (purpose === 'oauth2_access_token' && !prepared.verified) {
+  if (!prepared.verified) {
     notChecked.push('signature');
   }
   if (payload.iss !== undefined &&
@@ -976,7 +980,7 @@ async function validateClaims() {
       !rfc9068.compared(results, ['aud', 'aud/resource'])) {
     notChecked.push('aud');
   }
-  output += '\n\n' + rfc9068.summaryLine(failCount, notChecked);
+  output += '\n\n' + rfc9068.summaryLine(failCount, notChecked, purpose);
   document.getElementById('jwt_claims_validation_output').value = output;
   log.debug("Leaving validateClaims().");
   return false;

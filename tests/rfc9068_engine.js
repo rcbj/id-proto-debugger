@@ -118,6 +118,18 @@ function signatureIsNeverSilent() {
       "the summary must not look like a FAIL row");
   assert.strictEqual(rfc9068.summaryLine(2, ["iss"]),
       "2 check(s) failed.");
+  // #619: an ID Token's report cites OpenID Connect Core, not RFC 9068,
+  // and the access token's wording is the default.
+  assert.ok(/RFC 9068 §4/.test(partial), partial);
+  var idRow = rfc9068.formatFinding(
+      rfc9068.signatureNotVerifiedFinding("oidc_id_token"));
+  assert.ok(/^SKIP  signature: .*OpenID Connect Core §3\.1\.3\.7/
+      .test(idRow), idRow);
+  var idLine = rfc9068.summaryLine(0, ["signature"], "oidc_id_token");
+  assert.ok(/OpenID Connect Core §3\.1\.3\.7/.test(idLine) &&
+      idLine.indexOf("RFC 9068") < 0, idLine);
+  assert.ok(/RFC 7519 §7\.2/.test(rfc9068.formatFinding(
+      rfc9068.signatureNotVerifiedFinding("generic"))));
   var detail = fs.readFileSync(
       path.join(SRC, "token_detail.js"), "utf8");
   var tools = fs.readFileSync(
@@ -125,6 +137,13 @@ function signatureIsNeverSilent() {
   assert.ok(detail.indexOf("signatureNotVerifiedFinding") >= 0 &&
       detail.indexOf("summaryLine") >= 0,
       "token detail reports a clean run without the signature");
+  // #619: the token details page no longer skips the signature for an
+  // ID Token or a generic JWT.
+  assert.ok(detail.indexOf("SKIP  signature: Applies when JWT Purpose") < 0,
+      "token detail still gates the signature on the access-token purpose");
+  assert.ok(detail.indexOf("if (!prepared.verified)") >= 0,
+      "token detail's summary names an unverified signature for every " +
+      "purpose");
   assert.ok(tools.indexOf("signatureNotVerifiedFinding") >= 0,
       "JWT Tools omits the signature row when it did not verify");
   assert.ok(tools.indexOf("summaryLine") >= 0,
