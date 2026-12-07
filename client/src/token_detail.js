@@ -21,6 +21,7 @@ var $ = require("jquery");
 var jwsLib = require("./jws");
 // Digests by crypto_provider.js (#463): pure JS, on every deployment.
 var provider = require("./crypto_provider");
+var sha3 = require("@noble/hashes/sha3");
 var jose = require("./jose_jwe");
 var rfc9068 = require("./rfc9068");
 // DOMParser is the browser-native global here (token_detail runs only in the
@@ -392,7 +393,12 @@ async function verifyJWT() {
 
 // Decrypt and signature are section 4 steps. Both stay off until the
 // matching checkbox is on. A failed decrypt stops the claim checks:
-// the outer JWE header is not the access token's claims.
+// the outer JWE header is not the access token's claims. The SIGNATURE
+// applies to every purpose since #619: it came in with the RFC 9068
+// options and was gated with them, so Claims Validation of an ID Token
+// could end "All checks passed" without its signature, which OpenID
+// Connect Core 3.1.3.7 makes a client's first check. Decrypt stays the
+// access token's.
 async function prepareRfc9068Token(results, jwt_, purpose) {
   log.debug("Entering prepareRfc9068Token().");
   var apply = purpose === "oauth2_access_token";
@@ -430,25 +436,23 @@ async function prepareRfc9068Token(results, jwt_, purpose) {
     }
   }
   var verified = false;
+  var cite = purpose === "oauth2_access_token" ? "RFC 9068 §4" :
+      purpose === "oidc_id_token" ? "OpenID Connect Core §3.1.3.7" :
+      "RFC 7519 §7.2";
   if (rfc9068Checked("rfc9068_verify")) {
-    if (!apply) {
-      results.push("SKIP  signature: Applies when JWT Purpose is " +
-          "OAuth2 Access Token (RFC 9068).");
+    var verdict = await verifyCompact(token);
+    writeSignatureOutput(verdict);
+    verified = verdict.valid;
+    if (verdict.valid) {
+      results.push("PASS  signature: Verified (" + cite + ").");
     } else {
-      var verdict = await verifyCompact(token);
-      writeSignatureOutput(verdict);
-      verified = verdict.valid;
-      if (verdict.valid) {
-        results.push("PASS  signature: Verified (RFC 9068 §4).");
-      } else {
-        results.push("FAIL  signature: " +
-            (verdict.reason || "signature invalid") +
-            " (RFC 9068 §4).");
-      }
+      results.push("FAIL  signature: " +
+          (verdict.reason || "signature invalid") +
+          " (" + cite + ").");
     }
-  } else if (apply) {
+  } else {
     results.push(rfc9068.formatFinding(
-        rfc9068.signatureNotVerifiedFinding()));
+        rfc9068.signatureNotVerifiedFinding(purpose)));
   }
   log.debug("Leaving prepareRfc9068Token().");
   return { jwt: token, stop: false, verified: verified };
@@ -501,21 +505,61 @@ function reportRfc9068Options(results, payload, jwt_, purpose) {
   log.debug("Leaving reportRfc9068Options().");
 }
 
+// OpenID Connect Core 3.1.3.6: at_hash is the base64url of the left-most
+// half of the hash of the access token's ASCII, with the hash of the ID
+// Token's own `alg`. For RS*, ES* and PS* the algorithm names that hash.
+// For the rest it names none, and this table is the convention of the
+// issuer this page is most often pointed at (iya-sts, its #118): the hash
+// of the same security level. EdDSA SHA-512, the hash Ed25519 is built on;
+// ML-DSA-44/65/87 SHA-256/384/512 (NIST categories 2, 3 and 5);
+// SLH-DSA-*-128s SHA-256; a composite its traditional component's hash,
+// with Ed448's SHAKE256 at a 114-byte output. Until #619 every one of
+// these was "unsupported algorithm", so an ID Token signed with ML-DSA
+// failed Claims Validation whatever its at_hash held. `convention` is
+// set where the specification names no hash, so the report can say so.
+const AT_HASH_ALGS = {
+  RS256: 'SHA-256', RS384: 'SHA-384', RS512: 'SHA-512',
+  ES256: 'SHA-256', ES384: 'SHA-384', ES512: 'SHA-512',
+  PS256: 'SHA-256', PS384: 'SHA-384', PS512: 'SHA-512'
+};
+const AT_HASH_CONVENTION = {
+  'EdDSA': 'SHA-512',
+  'ML-DSA-44': 'SHA-256', 'ML-DSA-65': 'SHA-384', 'ML-DSA-87': 'SHA-512',
+  'SLH-DSA-SHA2-128s': 'SHA-256', 'SLH-DSA-SHAKE-128s': 'SHA-256',
+  'ML-DSA-44-ES256': 'SHA-256', 'ML-DSA-65-ES256': 'SHA-256',
+  'ML-DSA-87-ES384': 'SHA-384', 'ML-DSA-44-Ed25519': 'SHA-512',
+  'ML-DSA-65-Ed25519': 'SHA-512', 'ML-DSA-87-Ed448': 'SHAKE256-114'
+};
+
+// The hash at_hash uses for `alg`, as { name, convention }, or null for an
+// algorithm neither table knows (HS*, `none`).
+function atHashFor(alg) {
+  log.debug("Entering atHashFor(). alg=" + alg);
+  if (Object.prototype.hasOwnProperty.call(AT_HASH_ALGS, alg)) {
+    log.debug("Leaving atHashFor(). Named by the algorithm.");
+    return { name: AT_HASH_ALGS[alg], convention: false };
+  }
+  if (Object.prototype.hasOwnProperty.call(AT_HASH_CONVENTION, alg)) {
+    log.debug("Leaving atHashFor(). By convention.");
+    return { name: AT_HASH_CONVENTION[alg], convention: true };
+  }
+  log.debug("Leaving atHashFor(). Unknown.");
+  return null;
+}
+
 async function computeAtHash(value, alg) {
   log.debug("Entering computeAtHash().");
-  const hashAlgoMap = {
-    RS256: 'SHA-256', RS384: 'SHA-384', RS512: 'SHA-512',
-    ES256: 'SHA-256', ES384: 'SHA-384', ES512: 'SHA-512',
-    PS256: 'SHA-256', PS384: 'SHA-384', PS512: 'SHA-512'
-  };
-  const hashAlgo = hashAlgoMap[alg];
-  if (!hashAlgo) {
+  const basis = atHashFor(alg);
+  if (!basis) {
     log.debug("Leaving computeAtHash().");
     return null;
   }
   const encoder = new TextEncoder();
-  const hashBuffer = provider.digest(hashAlgo, encoder.encode(value));
-  const hashArray = new Uint8Array(hashBuffer);
+  // SHAKE256 is an XOF, and the provider's digest() takes no output
+  // length; Ed448's construction asks for 114 bytes, as hpke.js does.
+  const hashArray = basis.name === 'SHAKE256-114' ?
+    sha3.shake256(encoder.encode(value), { dkLen: 114 }) :
+    new Uint8Array(provider.digest(basis.name, encoder.encode(value)));
   const leftHalf = hashArray.slice(0, hashArray.length / 2);
   let binary = '';
   leftHalf.forEach(b => binary += String.fromCharCode(b));
@@ -824,7 +868,11 @@ async function validateClaims() {
             fail('at_hash',
                  'Hash mismatch — does not match stored access token');
           } else {
-            pass('at_hash', 'Verified against stored access token');
+            const basis = atHashFor(header.alg);
+            pass('at_hash', 'Verified against stored access token' +
+                 (basis.convention ? ' (' + basis.name + ': ' +
+                  header.alg + ' names no hash, so this is the issuer ' +
+                  'convention of the same security level)' : ''));
           }
         } catch (e) {
           fail('at_hash', 'Validation error — ' + e.message);
@@ -916,11 +964,12 @@ async function validateClaims() {
   const failCount = results.filter(r => r.startsWith('FAIL')).length;
   var output = results.join('\n');
   if (ageLine) output += '\n\n' + ageLine;
-  // A clean result names what it left out: an access token's signature
-  // (RFC 9068 §4), and an iss or aud that was present with nothing to
-  // compare it with. The workflow rows count as a comparison.
+  // A clean result names what it left out: the signature (RFC 9068 §4
+  // for an access token, OpenID Connect Core 3.1.3.7 for an ID Token,
+  // and every purpose since #619), and an iss or aud that was present
+  // with nothing to compare it with. The workflow rows count as one.
   var notChecked = [];
-  if (purpose === 'oauth2_access_token' && !prepared.verified) {
+  if (!prepared.verified) {
     notChecked.push('signature');
   }
   if (payload.iss !== undefined &&
@@ -931,7 +980,7 @@ async function validateClaims() {
       !rfc9068.compared(results, ['aud', 'aud/resource'])) {
     notChecked.push('aud');
   }
-  output += '\n\n' + rfc9068.summaryLine(failCount, notChecked);
+  output += '\n\n' + rfc9068.summaryLine(failCount, notChecked, purpose);
   document.getElementById('jwt_claims_validation_output').value = output;
   log.debug("Leaving validateClaims().");
   return false;

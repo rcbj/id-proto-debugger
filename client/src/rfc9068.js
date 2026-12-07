@@ -84,12 +84,32 @@ function typFinding(typ) {
 
 // Section 4 makes the signature a resource server's first check. A
 // report that left it out says so in a row of its own, so "All checks
-// passed" is never read as an accepted token.
-function signatureNotVerifiedFinding() {
+// passed" is never read as an accepted token. The token details page asks
+// it of an ID Token and a generic JWT too (#619): each `purpose` cites its
+// own rule, and with none given the row is the access token's, as it was.
+var SIGNATURE_RULE = {
+  oauth2_access_token: "RFC 9068 §4 requires a resource server to " +
+      "verify it before trusting any claim below",
+  oidc_id_token: "OpenID Connect Core §3.1.3.7 requires a client to " +
+      "verify it before trusting any claim below",
+  generic: "RFC 7519 §7.2 has the signature validated before any claim " +
+      "below is trusted"
+};
+
+// The sentence a summary ends with when something was left out.
+var NOT_ACCEPTED = {
+  oauth2_access_token: "RFC 9068 §4 does not accept a token until they " +
+      "are.",
+  oidc_id_token: "OpenID Connect Core §3.1.3.7 does not accept an ID " +
+      "Token until they are.",
+  generic: "Nothing below should be trusted until they are."
+};
+
+function signatureNotVerifiedFinding(purpose) {
   log.debug("Entering signatureNotVerifiedFinding().");
+  var rule = SIGNATURE_RULE[purpose] || SIGNATURE_RULE.oauth2_access_token;
   var row = finding("skip", "signature",
-      "Not verified by this report. RFC 9068 §4 requires a resource " +
-      "server to verify it before trusting any claim below");
+      "Not verified by this report. " + rule);
   log.debug("Leaving signatureNotVerifiedFinding().");
   return row;
 }
@@ -108,7 +128,7 @@ function notComparedFinding(claim, value, what) {
 // The closing line of a report. `notChecked` names the steps the
 // report left out (the signature, an iss or aud with nothing to compare
 // against), so a clean run is never read as an accepted token.
-function summaryLine(failCount, notChecked) {
+function summaryLine(failCount, notChecked, purpose) {
   log.debug("Entering summaryLine().");
   var missing = Array.isArray(notChecked) ? notChecked : [];
   var line;
@@ -118,8 +138,8 @@ function summaryLine(failCount, notChecked) {
     line = "All checks passed.";
   } else {
     line = "No check failed, but these were not checked: " +
-        missing.join(", ") + ". RFC 9068 §4 does not accept a token " +
-        "until they are.";
+        missing.join(", ") + ". " +
+        (NOT_ACCEPTED[purpose] || NOT_ACCEPTED.oauth2_access_token);
   }
   log.debug("Leaving summaryLine().");
   return line;
