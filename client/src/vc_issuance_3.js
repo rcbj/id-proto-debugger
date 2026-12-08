@@ -21,6 +21,7 @@ var appconfig = require(process.env.CONFIG_FILE);
 var bunyan = require("bunyan");
 var metadataClient = require("./metadata_client");
 var sdJwtVc = require("./sd_jwt_vc");
+var vciWallet = require("./vci_wallet");
 var didLib = require("./did");
 // An ldp_vc's issuer proof, in any suite this debugger verifies (#475).
 var dataIntegrity = require("./data_integrity_rdfc");
@@ -865,14 +866,29 @@ function renderNotification() {
   setValue("vc_notification_request", [
     "POST " + endpoint,
     "Content-Type: application/json",
-    "Authorization: Bearer " + (sdJwtVc.get("token_access_token") ||
-        "(no access token)"),
+    // The scheme the request below will actually be sent with: a DPoP-bound
+    // token is presented as DPoP, with a proof (RFC 9449 section 7.1).
+    "Authorization: " + (notificationDpopContext() ? "DPoP " : "Bearer ") +
+        (sdJwtVc.get("token_access_token") || "(no access token)"),
     "Content-Length: " + body.length,
     "",
     body
   ].join("\n"));
   log.debug("Leaving renderNotification().");
   return true;
+}
+
+// The DPoP context step 2 stored, when DPoP is on; null otherwise, which makes
+// fetchProtected() a Bearer call. Step 3 is a page of its own, so it has only
+// the stored key, never step 2's page-local fallback.
+function notificationDpopContext() {
+  log.debug("Entering notificationDpopContext().");
+  if (!sdJwtVc.dpopEnabled()) {
+    log.debug("Leaving notificationDpopContext().");
+    return null;
+  }
+  log.debug("Leaving notificationDpopContext().");
+  return sdJwtVc.dpopContext() || null;
 }
 
 function sendNotification() {
@@ -888,36 +904,41 @@ function sendNotification() {
   }
   el("vc_notification_button").disabled = true;
   status("vc_notification_status", "Sending the notification …", "vc-pending");
-  fetch(endpoint, {
+  // Through fetchProtected(), like the Credential and Deferred Credential
+  // Requests in step 2: the Notification Endpoint is a protected endpoint
+  // (OpenID4VCI section 11), so a DPoP-bound access token goes with the DPoP
+  // scheme and a fresh proof, and a use_dpop_nonce challenge is retried. It
+  // was sent as Bearer here, which a correct issuer refuses for a bound token.
+  vciWallet.fetchProtected({
+    url: endpoint,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": "Bearer " + (sdJwtVc.get("token_access_token") || "")
-    },
-    body: JSON.stringify(body)
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    accessToken: sdJwtVc.get("token_access_token") || "",
+    context: notificationDpopContext()
   })
-    .then(function (r) {
-      return r.text().then(function (text) {
-        // 204 with no body is success (section 11.2); anything else should say
-        // why.
-        if (r.status === 204) {
-          status("vc_notification_status",
-            "The issuer accepted the notification: " + body.event +
-                " (204, no body).", "vc-ok");
-          return;
-        }
-        var parsed = null;
-        try {
-          parsed = JSON.parse(text);
-        } catch (e) {
-          // Not JSON: the raw text is what gets shown.
-        }
-        var why = (parsed && (parsed.error_description || parsed.error)) ||
-            text || ("HTTP " + r.status);
+    .then(function (result) {
+      var r = result.response;
+      var text = result.text;
+      // 204 with no body is success (section 11.2); anything else should say
+      // why.
+      if (r.status === 204) {
         status("vc_notification_status",
-               "The issuer refused the notification: " + why, "vc-bad");
-        el("vc_notification_button").disabled = false;
-      });
+          "The issuer accepted the notification: " + body.event +
+              " (204, no body).", "vc-ok");
+        return;
+      }
+      var parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch (e) {
+        // Not JSON: the raw text is what gets shown.
+      }
+      var why = (parsed && (parsed.error_description || parsed.error)) ||
+          text || ("HTTP " + r.status);
+      status("vc_notification_status",
+             "The issuer refused the notification: " + why, "vc-bad");
+      el("vc_notification_button").disabled = false;
     })
     .catch(function (e) {
       log.error("the notification failed: " + e.message);
