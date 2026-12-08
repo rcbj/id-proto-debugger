@@ -68,7 +68,12 @@ function makeCertificate(dir, name) {
   const keys = forge.pki.rsa.generateKeyPair(2048);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
-  cert.serialNumber = "0" + forge.util.bytesToHex(forge.random.getBytes(8));
+  // A DER INTEGER is minimal, and OpenSSL refuses one that is not ("illegal
+  // padding"). "0" + random hex put a 0x00 byte in front of the random ones,
+  // so when the first of them was 0x00 as well (1 in 256) the serial had two
+  // leading zero bytes and the job failed at https.createServer(). A leading
+  // 0x01 is positive and minimal whatever follows it.
+  cert.serialNumber = "01" + forge.util.bytesToHex(forge.random.getBytes(8));
   cert.validity.notBefore = new Date(Date.now() - 60000);
   cert.validity.notAfter = new Date(Date.now() + 86400000);
   const subject = [{ name: "commonName", value: "localhost" }];
