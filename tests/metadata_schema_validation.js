@@ -333,7 +333,8 @@ var VCI_NEGATIVES = [
       d.credential_configurations_supported.Mdl = { format: "mso_mdoc" };
       log.debug("Leaving break().");
     } },
-  { what: "an mso_mdoc configuration naming its signing algorithms by JOSE name",
+  { what: "an mso_mdoc configuration naming its signing algorithms by " +
+          "JOSE name",
     member: 'credential_configurations_supported["IdentityCredentialMdoc"]' +
             ".credential_signing_alg_values_supported", kind: "error",
     break: function (d) {
@@ -342,7 +343,8 @@ var VCI_NEGATIVES = [
         .credential_signing_alg_values_supported = ["ES256"];
       log.debug("Leaving break().");
     } },
-  { what: "an SD-JWT VC configuration naming its signing algorithms by COSE number",
+  { what: "an SD-JWT VC configuration naming its signing algorithms by " +
+          "COSE number",
     member: 'credential_configurations_supported["IdentityCredential"]' +
             ".credential_signing_alg_values_supported", kind: "error",
     break: function (d) {
