@@ -320,7 +320,13 @@ async function test() {
     await clickLegend(driver, "pane_ge_parts");
     await setField(driver, "ge_parts_input", credential);
     await setField(driver, "ge_parts_max", "60");
-    await setField(driver, "ge_parts_extra", "12");
+    // Part 1 is dropped below, so some mixed part must carry fragment 1.
+    // Which fragments a mixed part carries is seeded by the message's
+    // checksum, and the credential is signed afresh on every run. Over 2000
+    // random 13-fragment messages through bc_ur.js, 12 extra parts left 27
+    // unrebuildable without part 1 ("recover 12 of the message's 13
+    // fragments", PR #626's run); 60 left none.
+    await setField(driver, "ge_parts_extra", "60");
     await click(driver, "ge_parts_encode_button");
     await waitForStatus(driver, "ge_parts_status", function (s) {
       return /fragment|No parts/.test(s);
