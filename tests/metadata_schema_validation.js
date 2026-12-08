@@ -112,6 +112,16 @@ function validVci() {
         credential_signing_alg_values_supported: ["ES256"],
         proof_types_supported: { jwt: { proof_signing_alg_values_supported: [
                                 "ES256"] } }
+      },
+      // OpenID4VCI 1.0 Appendix A.2.2: an mdoc's signing algorithms are the
+      // numeric COSE identifiers, as in that section's own example.
+      IdentityCredentialMdoc: {
+        format: "mso_mdoc",
+        doctype: "urn:example:mdoc:identity",
+        cryptographic_binding_methods_supported: ["cose_key"],
+        credential_signing_alg_values_supported: [-7, -9],
+        proof_types_supported: { jwt: { proof_signing_alg_values_supported: [
+                                "ES256"] } }
       }
     }
   };
@@ -321,6 +331,26 @@ var VCI_NEGATIVES = [
     break: function (d) {
       log.debug("Entering break().");
       d.credential_configurations_supported.Mdl = { format: "mso_mdoc" };
+      log.debug("Leaving break().");
+    } },
+  { what: "an mso_mdoc configuration naming its signing algorithms by " +
+          "JOSE name",
+    member: 'credential_configurations_supported["IdentityCredentialMdoc"]' +
+            ".credential_signing_alg_values_supported", kind: "error",
+    break: function (d) {
+      log.debug("Entering break().");
+      d.credential_configurations_supported.IdentityCredentialMdoc
+        .credential_signing_alg_values_supported = ["ES256"];
+      log.debug("Leaving break().");
+    } },
+  { what: "an SD-JWT VC configuration naming its signing algorithms by " +
+          "COSE number",
+    member: 'credential_configurations_supported["IdentityCredential"]' +
+            ".credential_signing_alg_values_supported", kind: "error",
+    break: function (d) {
+      log.debug("Entering break().");
+      d.credential_configurations_supported.IdentityCredential
+        .credential_signing_alg_values_supported = [-7];
       log.debug("Leaving break().");
     } },
   { what: "an unknown format",
