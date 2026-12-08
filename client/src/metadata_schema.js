@@ -71,6 +71,18 @@ function isStringArray(v) {
   log.debug("Leaving isStringArray().");
   return isArray(v) && v.every(isString);
 }
+// The formats OpenID4VCI 1.0 Appendix A defines; mso_mdoc is the one whose
+// signing algorithm identifiers are numbers.
+var KNOWN_FORMATS = ["dc+sd-jwt", "jwt_vc_json", "jwt_vc_json-ld", "ldp_vc",
+                     "mso_mdoc"];
+
+function isIntegerArray(v) {
+  log.debug("Entering isIntegerArray().");
+  log.debug("Leaving isIntegerArray().");
+  return isArray(v) && v.every(function (x) {
+    return typeof x === "number" && Math.floor(x) === x;
+  });
+}
 
 function parsedUrl(v) {
   log.debug("Entering parsedUrl().");
@@ -298,10 +310,31 @@ function checkCredentialConfiguration(r, id, cfg) {
     r.error(where + ".cryptographic_binding_methods_supported",
             "must be an array of strings.", VCI);
   }
-  if (cfg.credential_signing_alg_values_supported !== undefined &&
-      !isStringArray(cfg.credential_signing_alg_values_supported)) {
-    r.error(where + ".credential_signing_alg_values_supported",
-            "must be an array of strings.", VCI);
+  // The identifiers' TYPE is the format's to say (section 12.2.4: "Algorithm
+  // identifier types and values used are determined by the Credential
+  // Format"). mso_mdoc's are the numeric COSE algorithm identifiers that
+  // secure IssuerAuth (Appendix A.2.2, whose example is [ -7, -9 ]); the JOSE
+  // and Data Integrity formats' are case-sensitive strings (A.1.1.2, A.1.2.2,
+  // A.3.2). A format this file does not know may use either.
+  var signingAlgs = cfg.credential_signing_alg_values_supported;
+  if (signingAlgs !== undefined) {
+    if (format === "mso_mdoc") {
+      if (!isIntegerArray(signingAlgs)) {
+        r.error(where + ".credential_signing_alg_values_supported",
+          "must be an array of numeric COSE algorithm identifiers (for " +
+              "example -7 for ES256), not JOSE names.",
+          "OpenID4VCI 1.0 Appendix A.2.2");
+      }
+    } else if (KNOWN_FORMATS.indexOf(format) !== -1) {
+      if (!isStringArray(signingAlgs)) {
+        r.error(where + ".credential_signing_alg_values_supported",
+                "must be an array of strings.", VCI);
+      }
+    } else if (!isStringArray(signingAlgs) && !isIntegerArray(signingAlgs)) {
+      r.error(where + ".credential_signing_alg_values_supported",
+        "must be an array of algorithm identifiers (strings, or COSE " +
+            "numbers).", VCI);
+    }
   }
   if (cfg.proof_types_supported !== undefined) {
     if (!isObject(cfg.proof_types_supported)) {
