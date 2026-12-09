@@ -643,9 +643,22 @@ function renderRequest() {
            problems.join("; ") + ".", "vc-bad");
     disable("vp_continue_button", true);
   } else {
+    // "Signature checked" only when it WAS checked and verified. A signed
+    // request with no Verifier JWKS URL is not checked at all (signatureValid
+    // stays undefined), and the banner used to say "checked" for it anyway
+    // while the Signature row below said anyone could have sent it. Such a
+    // request may still be answered, so Continue stays enabled; the banner
+    // says plainly that its origin is unproven.
+    var signatureUnchecked = request.signed && request.signatureValid !== true;
     status("vp_request_status",
-      "Request read" + (request.signed ? " and its signature checked" : "") +
-      " under " + protocol.label + ". " + (idTokenOnly ?
+      "Request read" +
+      (request.signed && !signatureUnchecked ?
+        " and its signature checked" : "") +
+      " under " + protocol.label + ". " +
+      (signatureUnchecked ?
+        "Its signature was NOT checked, so who sent it is unproven — see " +
+        "Signature below. " : "") +
+      (idTokenOnly ?
         "It asks for a self-issued ID Token and no credential. Continue " +
         "to sign it." :
         "It asks for " + (planned.plan && !planned.plain ?
@@ -658,7 +671,7 @@ function renderRequest() {
         " and nothing else has to be sent. Continue to choose " +
         "what to disclose.") +
       (holderKeyAdvisory ? " " + holderKeyAdvisory : ""),
-      holderKeyAdvisory ? "vc-pending" : "vc-ok");
+      holderKeyAdvisory || signatureUnchecked ? "vc-pending" : "vc-ok");
     disable("vp_continue_button", false);
   }
   sdJwtVp.storeRequest(request);
