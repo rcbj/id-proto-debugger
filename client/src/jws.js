@@ -678,7 +678,11 @@ function selectFromJwks(jwks, header, spec) {
     log.debug("Leaving selectFromJwks(). By kid.");
     return byKid[0];
   }
-  var wanted = { hmac: 'oct', rsa: 'RSA', ec: 'EC', okp: 'OKP' }[spec.family];
+  // AKP is RFC 9964's key type for ML-DSA (and the drafts' for SLH-DSA and
+  // the composites): without it a JWK Set holding one ML-DSA key and no kid
+  // in the header found nothing to verify with.
+  var wanted = { hmac: 'oct', rsa: 'RSA', ec: 'EC', okp: 'OKP',
+                 pq: 'AKP' }[spec.family];
   var usable = keys.filter(function (k) {
     return k.kty === wanted && (!k.use || k.use === 'sig') &&
       (!k.alg || k.alg === spec.alg);

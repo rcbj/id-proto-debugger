@@ -218,21 +218,48 @@ var FORMATS = {
 // fully-specified "Ed25519" (RFC 9864) are the same key and the same
 // signature bytes under two names; which one a key signs as is whichever the
 // other side accepts (jwsFor()).
+//
+// THE ML-DSA THREE COME LAST, and that order is the whole of the default:
+// holderKeyAlgFor() takes the first of these the issuer lists, so an issuer
+// that offers ES256 beside ML-DSA-65 still gets a P-256 key unless the person
+// CHOOSES the post-quantum one on issuance step 2 (vc_holder_key_alg). A
+// classical default keeps every existing issuer, verifier and test working as
+// it did; the choice is there for the person who wants the credential bound
+// to an ML-DSA key from the key proof through the Key Binding JWT. They are
+// RFC 9964's AKP keys, the only post-quantum `alg` values JOSE registers —
+// the same three dpop.js may bind, for the same reason.
 var HOLDER_KEY_ALGS = ["ES256", "EdDSA", "Ed25519", "ES384", "ES256K",
-                       "ES512", "PS256", "RS256"];
+                       "ES512", "PS256", "RS256",
+                       "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
 
-// The crypto_provider key spec behind each of them.
+// The crypto_provider key spec behind each of them. crypto_keys.js takes a
+// pqc.js name as a spec, so the ML-DSA ones are their own names.
 var HOLDER_KEY_SPECS = {
   "ES256": "ec-p256", "ES384": "ec-p384", "ES512": "ec-p521",
   "ES256K": "ec-secp256k1", "EdDSA": "ed25519", "Ed25519": "ed25519",
-  "PS256": "rsa-2048", "RS256": "rsa-2048"
+  "PS256": "rsa-2048", "RS256": "rsa-2048",
+  "ML-DSA-44": "ML-DSA-44", "ML-DSA-65": "ML-DSA-65",
+  "ML-DSA-87": "ML-DSA-87"
 };
+
+// The AKP `alg` values a holder key may carry (RFC 9964 section 3). An AKP
+// key names its own algorithm — `pub` is opaque bytes, so it has to — which
+// is why jwsFor() reads `alg` off the key rather than off a curve.
+var HOLDER_AKP_ALGS = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
 
 // The holder keys each format can USE once issued. An mdoc's holder key is
 // its MSO device key, and this wallet's DeviceAuth signature (mdoc.js) is
 // ES256 only, so an mdoc gets a P-256 key whatever the issuer would accept.
+//
+// An ldp_vc's holder proves possession with a Data Integrity or Linked Data
+// proof on the presentation (LDP_HOLDER_SUITES), and this wallet implements
+// no ML-DSA cryptosuite, so an ML-DSA holder key is not made for one: the
+// credential would be issued and could never be presented.
 var FORMAT_HOLDER_ALGS = {
-  "mso_mdoc": ["ES256"]
+  "mso_mdoc": ["ES256"],
+  "ldp_vc": HOLDER_KEY_ALGS.filter(function (alg) {
+    return HOLDER_AKP_ALGS.indexOf(alg) === -1;
+  })
 };
 
 // The JWS a holder JWK signs with: jws.js's algorithm id and the `alg` the
@@ -264,6 +291,11 @@ function jwsFor(jwk, accepted) {
     var rsa = ["PS256", "RS256", "PS384", "RS384", "PS512", "RS512"]
       .filter(takes)[0] || "RS256";
     out = { algId: rsa, headerAlg: rsa };
+  } else if (k.kty === "AKP" && HOLDER_AKP_ALGS.indexOf(k.alg) !== -1) {
+    // One key, one algorithm: an ML-DSA-65 key signs ML-DSA-65 and nothing
+    // else, so there is nothing to choose and `accepted` only decides
+    // whether the other side will take it.
+    out = { algId: k.alg, headerAlg: k.alg };
   } else {
     out = null;
   }
@@ -351,7 +383,11 @@ function curveOf(jwk) {
   log.debug("Entering curveOf().");
   var k = jwk || {};
   log.debug("Leaving curveOf().");
-  return k.kty === "RSA" ? "RSA" : String(k.crv || "");
+  // An AKP key has no curve; its `alg` is what names the kind of key, and
+  // the message holderSuiteFor() builds from this says "a ML-DSA-65 holder
+  // key" rather than an empty name.
+  return k.kty === "RSA" ? "RSA" : k.kty === "AKP" ? String(k.alg || "AKP") :
+      String(k.crv || "");
 }
 
 // The suite a holder signs a VP with, given its key and what the Verifier
@@ -393,14 +429,27 @@ function holderSuiteFor(jwk, accepts) {
 // With no list, ES256, which every issuer here and most in the wild accept.
 // `issuerAlgs` may be an array or the comma-separated text of step 1's
 // field; `formatId` narrows it to what the format can use afterwards.
-function holderKeyAlgFor(issuerAlgs, formatId) {
-  log.debug("Entering holderKeyAlgFor(). " + (formatId || ""));
+//
+// `preferred` is the person's own choice from issuance step 2's menu, and it
+// wins whenever the FORMAT can use it — even over an issuer that did not list
+// it, because picking something the issuer will refuse and watching it refuse
+// is a thing a debugger has to allow (the page says the issuer did not list
+// it, beside the choice). What it cannot override is the format: an mdoc's
+// device key is ES256 here whatever is asked for, since nothing else could
+// sign its DeviceAuth afterwards.
+function holderKeyAlgFor(issuerAlgs, formatId, preferred) {
+  log.debug("Entering holderKeyAlgFor(). " + (formatId || "") +
+            (preferred ? ", preferred " + preferred : ""));
   var offered = (typeof issuerAlgs === "string" ?
       issuerAlgs.split(",") : [].concat(issuerAlgs || []))
     .map(function (a) {
       return String(a).trim();
     }).filter(Boolean);
   var usable = FORMAT_HOLDER_ALGS[formatId] || HOLDER_KEY_ALGS;
+  if (preferred && usable.indexOf(preferred) !== -1) {
+    log.debug("Leaving holderKeyAlgFor(). The person's choice.");
+    return preferred;
+  }
   if (!offered.length) {
     log.debug("Leaving holderKeyAlgFor(). Default.");
     return usable[0];
@@ -417,8 +466,12 @@ function holderKeyAlgFor(issuerAlgs, formatId) {
 function publicJwkOf(jwk) {
   log.debug("Entering publicJwkOf().");
   var k = jwk || {};
+  // AKP's `alg` is a member of the KEY, not metadata about it (RFC 9964
+  // section 3 makes it REQUIRED, and section 4 puts it in the thumbprint), so
+  // dropping it as the other key types' `alg` is dropped would leave a cnf
+  // nobody could verify with.
   var members = { EC: ["kty", "crv", "x", "y"], OKP: ["kty", "crv", "x"],
-                  RSA: ["kty", "n", "e"] }[k.kty];
+                  RSA: ["kty", "n", "e"], AKP: ["kty", "alg", "pub"] }[k.kty];
   if (!members) {
     log.debug("Leaving publicJwkOf(). Unknown kty.");
     return null;
@@ -569,6 +622,7 @@ module.exports = {
   LDP_HOLDER_SUITES: LDP_HOLDER_SUITES,
   HOLDER_KEY_ALGS: HOLDER_KEY_ALGS,
   HOLDER_KEY_SPECS: HOLDER_KEY_SPECS,
+  HOLDER_AKP_ALGS: HOLDER_AKP_ALGS,
   FORMAT_HOLDER_ALGS: FORMAT_HOLDER_ALGS,
   jwsFor: jwsFor,
   publicJwkOf: publicJwkOf,

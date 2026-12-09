@@ -352,9 +352,11 @@ function holderKeyIsHeld(jwk) {
   // half, so the stored value can easily belong to a different key than the one
   // just pasted here — trusting it would refuse a reuse that is perfectly
   // valid. An EC private JWK carries x/y, so it can answer for itself.
+  // An AKP private JWK carries pub beside priv, so it answers the same way;
+  // sd_jwt_vc's comparison is the one that knows each key type's members.
   log.debug("Leaving holderKeyIsHeld().");
-  return available.kty === jwk.kty && available.crv === jwk.crv &&
-         available.x === jwk.x && available.y === jwk.y;
+  return sdJwtVc.samePublicKey(sdJwtVc.publicHalfOf(available) || available,
+                               jwk);
 }
 
 // ---------------------------------------------------------------------------
@@ -1615,8 +1617,10 @@ function comparisonRows(before, after) {
     },
     {
       name: "Bound key (" + boundIn + ")",
-      before: bBound.x ? String(bBound.x).slice(0, 20) + "…" : "—",
-      after: aBound.x ? String(aBound.x).slice(0, 20) + "…" : "—"
+      before: (bBound.x || bBound.pub) ?
+          String(bBound.x || bBound.pub).slice(0, 20) + "…" : "—",
+      after: (aBound.x || aBound.pub) ?
+          String(aBound.x || aBound.pub).slice(0, 20) + "…" : "—"
     },
     {
       name: "Issuer signature",

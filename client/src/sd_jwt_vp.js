@@ -266,6 +266,26 @@ function useCaseAllowed(uc, protocol) {
   return ok;
 }
 
+// The flow's mechanics as THIS presentation runs them. Each use case's text
+// names direct_post, the mode it is described with, but the request in hand
+// decides: a Verifier asking for direct_post.jwt (HAIP, iya-sts's sign-in)
+// had step 3's banner say "→ direct_post" over an answer it had just sent
+// encrypted. The mode is the one sent when there is an answer, else the
+// request's, and the text is left alone when neither names one.
+function mechanicsInHand(uc) {
+  log.debug("Entering mechanicsInHand().");
+  var text = String(uc.mechanics || "");
+  var sent = sdJwtVc.getJson(KEYS.PRESENTATION) || {};
+  var request = sdJwtVc.getJson(KEYS.REQUEST) || {};
+  var mode = sent.responseMode ||
+      ((request.params || {}).response_mode || "");
+  if (mode && mode !== "direct_post" && /direct_post/.test(text)) {
+    text = text.replace(/direct_post(?!\.jwt|\w)/g, mode);
+  }
+  log.debug("Leaving mechanicsInHand(). " + (mode || "(as described)"));
+  return text;
+}
+
 // Which way this presentation is being made, in the step indicator every page
 // includes.
 function renderUseCaseBadge() {
@@ -288,7 +308,7 @@ function renderUseCaseBadge() {
                     '</strong> &middot; Flow: <strong>' +
                     metadataClient.escapeHtmlText(uc.spec) + ' &middot; ' +
                     metadataClient.escapeHtmlText(uc.label) + '</strong> — ' +
-                    metadataClient.escapeHtmlText(uc.mechanics) +
+                    metadataClient.escapeHtmlText(mechanicsInHand(uc)) +
                     ' <a href="/vc-presentation-0.html">change</a>';
   host.parentNode.insertBefore(badge, host.nextSibling);
   log.debug("Leaving renderUseCaseBadge().");
@@ -1350,6 +1370,7 @@ module.exports = {
   setProtocol: setProtocol,
   useCaseAllowed: useCaseAllowed,
   renderUseCaseBadge: renderUseCaseBadge,
+  mechanicsInHand: mechanicsInHand,
   apiBase: apiBase,
   viaApi: viaApi,
   verifierFetch: verifierFetch,
