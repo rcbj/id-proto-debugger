@@ -20,6 +20,12 @@
 //     node's own crypto (OpenSSL), with the header naming the algorithm;
 //   * wraps an ldp_vc in the holder's VerifiablePresentation, in the suite
 //     that key signs (vc_formats.holderSuiteFor()), and verifies it;
+//   * for RFC 9964's ML-DSA keys (AKP), which node 22's OpenSSL cannot
+//     read, verifies each JWT with jws.js instead — whose ML-DSA is held to
+//     the FIPS 204 vectors by jws_engine.js — and also against a key whose
+//     pub is another key's, which must fail; and checks that no ldp_vc
+//     holder suite is claimed for one, and that an ldp_vc issuer is never
+//     given one (no ML-DSA cryptosuite is implemented here);
 //
 // and it pins the choices: the issuer's order is not the wallet's, an mdoc
 // gets ES256 whatever else the issuer offers, and an issuer offering nothing
@@ -71,12 +77,22 @@ const sdJwtVp = load("sd_jwt_vp.js");
 const vpProtocols = load("vp_protocols.js");
 const formats = load("vc_formats.js");
 const di = load("data_integrity_rdfc.js");
+const jws = load("jws.js");
 
-// A compact JWS verified by OpenSSL against the public JWK.
+// A compact JWS verified by OpenSSL against the public JWK — or, for an
+// AKP key, which node 22 cannot import, by jws.js's ML-DSA.
 function verifyJwt(jwt, publicJwk) {
   log.debug("Entering verifyJwt().");
   var parts = jwt.split(".");
   var alg = JSON.parse(Buffer.from(parts[0], "base64url")).alg;
+  if (publicJwk.kty === "AKP") {
+    var spec = jws.algSpec(alg);
+    var akpOk = jws.verifyOctets(spec, jws.jwkToKey(spec, publicJwk, false),
+      Buffer.from(parts[0] + "." + parts[1]),
+      Buffer.from(parts[2], "base64url"));
+    log.debug("Leaving verifyJwt(). " + alg + " (engine) " + akpOk);
+    return { alg: alg, ok: akpOk, engine: true };
+  }
   var key = nodeCrypto.createPublicKey({ key: publicJwk, format: "jwk" });
   var data = Buffer.from(parts[0] + "." + parts[1]);
   var sig = Buffer.from(parts[2], "base64url");
@@ -117,13 +133,37 @@ async function everyAlgorithm() {
       nonce: "n", sdHash: "h", holderPrivateJwk: key.privateJwk });
     var vpJwt = await sdJwtVp.signVpJwt({ aud: "verifier", nonce: "n",
       credential: "c", holderPrivateJwk: key.privateJwk });
+    var akp = key.publicJwk.kty === "AKP";
+    var stranger = akp ? (await wallet.generateHolderKeyPair(alg)).publicJwk :
+        null;
     [["key proof", proofs[0]], ["KB-JWT", kb.jwt], ["VP JWT", vpJwt.jwt]]
       .forEach(function (pair) {
         var r = verifyJwt(pair[1], key.publicJwk);
         assert.strictEqual(r.alg, alg, alg + ": the " + pair[0] +
                            " header names " + alg);
-        assert.ok(r.ok, alg + ": the " + pair[0] + " verifies in OpenSSL");
+        assert.ok(r.ok, alg + ": the " + pair[0] + " verifies in " +
+                  (r.engine ? "jws.js" : "OpenSSL"));
+        if (stranger) {
+          assert.ok(!verifyJwt(pair[1], stranger).ok, alg + ": the " +
+                    pair[0] + " does not verify under another key");
+        }
       });
+    if (akp) {
+      var proofHeader = JSON.parse(Buffer.from(proofs[0].split(".")[0],
+                                               "base64url"));
+      assert.deepStrictEqual(proofHeader.jwk, { kty: "AKP", alg: alg,
+        pub: key.publicJwk.pub }, alg + ": the proof's jwk is the AKP " +
+        "public key, alg and pub, and no priv");
+      assert.strictEqual(formats.holderSuiteFor(key.publicJwk).suite, "",
+        alg + ": no ldp_vc holder suite is claimed for an ML-DSA key");
+      assert.ok(formats.holderKeyFits(key.publicJwk, alg, "dc+sd-jwt"),
+        alg + ": the key fits an issuer that lists " + alg);
+      assert.ok(!formats.holderKeyFits(key.publicJwk, alg, "ldp_vc"),
+        alg + ": but not an ldp_vc credential, which it could not present");
+      log.info("PASS " + alg + ": key proof, KB-JWT and VP JWT verify in " +
+               "jws.js and not under another key; no ldp_vc suite.");
+      continue;
+    }
     var holder = didJwk(key.publicJwk);
     var vp = await vpProtocols.ldpVerifiablePresentation({
       credential: { "@context": ["https://www.w3.org/ns/credentials/v2"],
@@ -160,6 +200,24 @@ function choices() {
                      "and the key signs under that name for it");
   assert.strictEqual(formats.holderKeyAlgFor("HS256"), "",
                      "a list of nothing the wallet can make gets no key");
+  // The person's choice (vc_holder_key_alg on issuance step 2).
+  assert.strictEqual(formats.holderKeyAlgFor("ES256, ML-DSA-65", "dc+sd-jwt"),
+                     "ES256", "classical first when nobody chose");
+  assert.strictEqual(formats.holderKeyAlgFor("ES256, ML-DSA-65", "dc+sd-jwt",
+                     "ML-DSA-65"), "ML-DSA-65", "the chosen ML-DSA-65");
+  assert.strictEqual(formats.holderKeyAlgFor("ES256", "jwt_vc_json",
+                     "ML-DSA-44"), "ML-DSA-44",
+                     "a choice the issuer does not list is still honoured");
+  assert.strictEqual(formats.holderKeyAlgFor("ES256", "mso_mdoc",
+                     "ML-DSA-65"), "ES256", "an mdoc stays ES256");
+  assert.strictEqual(formats.holderKeyAlgFor("ES256, ML-DSA-65", "ldp_vc",
+                     "ML-DSA-65"), "ES256",
+                     "an ldp_vc is never given an ML-DSA holder key");
+  assert.strictEqual(formats.holderKeyAlgFor("ML-DSA-87"), "ML-DSA-87",
+                     "an ML-DSA-only issuer gets an ML-DSA key");
+  assert.strictEqual(formats.jwsFor({ kty: "AKP", alg: "ML-DSA-65",
+                     pub: "p" }, ["ES256", "ML-DSA-65"]).headerAlg,
+                     "ML-DSA-65", "an AKP key signs under its own alg");
   var p256 = { kty: "EC", crv: "P-256", x: "x", y: "y" };
   assert.ok(formats.holderKeyFits(p256, "ES256, ES384", "dc+sd-jwt"),
             "a P-256 key fits an ES256 issuer");

@@ -97,30 +97,40 @@ var PROOF_TYP = "dpop+jwt";
 // The mock STS's own dpop.js had exactly this defect and was fixed the same
 // way on 2026-08-28: one table, in the crypto module, read by everything.
 //
-// EVERYTHING THE ENGINE CAN DO IS OFFERED, including the post-quantum and
-// hybrid signatures, and that is deliberate even though no server yet accepts
-// one: the page shows the server's own advertised list beside this choice
-// (`vc_dpop_server_algs`), so picking something it will refuse is a thing a
-// person can do ON PURPOSE and watch fail, which is what a debugger is for.
+// EVERY CLASSICAL ALGORITHM THE ENGINE CAN DO IS OFFERED, whether or not
+// the server accepts it: the page shows the server's own advertised list
+// beside this choice (`vc_dpop_server_algs`), so picking something it will
+// refuse is a thing a person can do ON PURPOSE and watch fail, which is what a
+// debugger is for.
+//
+// THE POST-QUANTUM ONES WHOSE THUMBPRINT IS DEFINED, AND NO OTHERS.
+//
+// A DPoP key is bound to the token through `cnf.jkt`, the JWK Thumbprint.
+// RFC 7638 defines the required members for `RSA`, `EC`, `OKP` and `oct`, and
+// this file used to exclude every post-quantum algorithm on that ground: an
+// ML-DSA key is `kty: "AKP"`, and with no registered member list there was no
+// value to put in `cnf.jkt` and the proof would bind to nothing.
+//
+// RFC 9964 closed that gap. Its section 4 registers the AKP thumbprint members
+// — `alg`, `kty`, `pub`, in that lexicographic order (THUMBPRINT_MEMBERS
+// below) — so an ML-DSA DPoP key now has a name a server can compare, and
+// iya-sts advertises ML-DSA-44/65/87 in `dpop_signing_alg_values_supported`
+// and binds `cnf.jkt` with exactly that thumbprint.
+//
+// ONLY THE THREE ML-DSA PARAMETER SETS, because they are the only AKP `alg`
+// values RFC 9964 registers. SLH-DSA, FN-DSA and the composites carry
+// `kty: "AKP"` in this engine too, but their `alg` names are drafts: a
+// thumbprint over an unregistered `alg` is a value two implementations can
+// disagree about, and a binding nobody else can recompute is no binding. The
+// Digital Signature and JWT Tools pages offer all of them, because there the
+// signature is the whole artifact; here it is a binding.
+var DPOP_PQ_ALGS = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
+
 var ASYMMETRIC_ALGS = jws.algIds().filter(function (alg) {
   if (alg === "none" || alg.indexOf("HS") === 0) {
     return false;
   }
-  // AND NOT THE POST-QUANTUM ONES, and this is the one exclusion here that is
-  // a SPECIFICATION limit rather than an implementation gap — so it is stated
-  // rather than left as an absence.
-  //
-  // A DPoP key is bound to the token through `cnf.jkt`, which is the RFC 7638
-  // JWK Thumbprint. RFC 7638 defines the required members for `RSA`, `EC`,
-  // `OKP` and `oct` and for nothing else, and an ML-DSA or SLH-DSA key is
-  // `kty: "AKP"` (RFC 9964). There is no registered thumbprint for one, so
-  // there is no value to put in `cnf.jkt` and nothing for a server to compare
-  // — the proof would sign perfectly and bind to nothing.
-  //
-  // The engine signs all of them and the Digital Signature and JWT Tools pages
-  // offer all of them, because there the signature is the whole artifact.
-  // Here it is not: DPoP is a binding, and a binding needs a name for the key.
-  return jws.algSpec(alg).family !== "pq";
+  return jws.algSpec(alg).family !== "pq" || DPOP_PQ_ALGS.indexOf(alg) >= 0;
 });
 
 var DEFAULT_ALG = "ES256";
@@ -258,6 +268,14 @@ function algOfJwk(jwk) {
     log.debug("Leaving algOfJwk(). OKP " + jwk.crv + ".");
     return byOkp[jwk.crv] || "";
   }
+  if (jwk.kty === "AKP") {
+    // RFC 9964 makes `alg` a REQUIRED member of an AKP key, because `pub` and
+    // `priv` are opaque bytes whose meaning only the algorithm gives — so the
+    // key names its own algorithm and nothing has to be inferred. Only the
+    // ones this wallet may bind are returned (DPOP_PQ_ALGS, above).
+    log.debug("Leaving algOfJwk(). AKP " + jwk.alg + ".");
+    return DPOP_PQ_ALGS.indexOf(jwk.alg) >= 0 ? jwk.alg : "";
+  }
   if (jwk.kty === "RSA") {
     // RS256 rather than PS256 or a longer hash: an RSA JWK says nothing about
     // which of the six RSA algorithms made it, and RS256 is what this wallet
@@ -288,8 +306,15 @@ function algOfJwk(jwk) {
 // example, whose thumbprint the same document prints as
 // `0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I`, and the RSA key in RFC 7638
 // section 3.1.
+//
+// `AKP` is RFC 9964 section 4's: `alg` is a required member there, unlike
+// every other key type, because an ML-DSA-44 and an ML-DSA-65 `pub` are both
+// just bytes and the thumbprint has to tell the two keys apart. iya-sts's
+// `common/crypto.js` carries the same list, so the `cnf.jkt` it binds is the
+// one this computes.
 // ---------------------------------------------------------------------------
 var THUMBPRINT_MEMBERS = {
+  AKP: ["alg", "kty", "pub"],
   EC: ["crv", "kty", "x", "y"],
   RSA: ["e", "kty", "n"],
   OKP: ["crv", "kty", "x"],
@@ -304,9 +329,8 @@ function canonicalJwk(jwk) {
   var members = THUMBPRINT_MEMBERS[jwk.kty];
   if (!members) {
     throw new Error("cannot compute a JWK Thumbprint for kty " + jwk.kty +
-                    ": RFC 7638 defines the required members per key type " +
-                        "and this is not one " +
-                    "of them.");
+                    ": RFC 7638 and RFC 9964 define the required members per " +
+                    "key type and this is not one of them.");
   }
   var missing = members.filter(function (m) {
     return jwk[m] === undefined || jwk[m] === null || jwk[m] === "";
@@ -524,6 +548,7 @@ function nonceFromResponse(response) {
 module.exports = {
   PROOF_TYP: PROOF_TYP,
   ALGS: ASYMMETRIC_ALGS,
+  PQ_ALGS: DPOP_PQ_ALGS,
   DEFAULT_ALG: DEFAULT_ALG,
   generateKeyPair: generateKeyPair,
   algOfJwk: algOfJwk,

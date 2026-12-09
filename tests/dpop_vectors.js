@@ -322,6 +322,72 @@ function jtiIsUnpredictableAndLongEnough() {
   log.debug("Leaving jtiIsUnpredictableAndLongEnough().");
 }
 
+// --- ML-DSA (RFC 9964): the AKP thumbprint, and a key that survives a reload
+//
+// The thumbprint is computed HERE, independently, from RFC 9964 section 4's
+// required members — alg, kty, pub, in that (lexicographic) order — with
+// node's SHA-256. The key is then put through JSON, as localStorage holds it
+// (sd_jwt_vc.storeDpopKeyPair()), and a proof made with the reloaded private
+// JWK must carry the same key and verify under it. Only the three registered
+// ML-DSA algorithms are offered, and no SLH-DSA or composite.
+async function mlDsaKeysThumbprintAndReload() {
+  log.debug("Entering mlDsaKeysThumbprintAndReload().");
+  log.info("=== ML-DSA DPoP keys (RFC 9964) ===");
+  assert.deepStrictEqual(dpop.PQ_ALGS, ["ML-DSA-44", "ML-DSA-65",
+    "ML-DSA-87"], "the post-quantum DPoP algorithms are ML-DSA's three");
+  dpop.PQ_ALGS.forEach(function (alg) {
+    assert.ok(dpop.ALGS.indexOf(alg) !== -1, alg + " is offered");
+  });
+  dpop.ALGS.forEach(function (alg) {
+    var family = jws.algSpec(alg).family;
+    assert.ok(family !== "pq" || dpop.PQ_ALGS.indexOf(alg) !== -1,
+      alg + ": no post-quantum algorithm but ML-DSA's is offered");
+  });
+  for (const alg of dpop.PQ_ALGS) {
+    var key = await dpop.generateKeyPair(alg);
+    ["alg", "kty", "pub"].forEach(function (m) {
+      assert.ok(key.publicJwk[m], alg + ": the public JWK carries " + m);
+    });
+    ["priv", "d"].forEach(function (m) {
+      assert.strictEqual(key.publicJwk[m], undefined,
+        alg + ": the public JWK carries no " + m);
+    });
+    assert.strictEqual(key.publicJwk.kty, "AKP");
+    assert.ok(key.privateJwk.priv, alg + ": the private JWK carries priv");
+    var canonical = JSON.stringify({ alg: alg, kty: "AKP",
+                                     pub: key.publicJwk.pub });
+    var expected = crypto.createHash("sha256").update(canonical, "utf8")
+      .digest("base64url");
+    assert.strictEqual(await dpop.thumbprint(key.publicJwk), expected,
+      alg + ": the thumbprint is SHA-256 over alg, kty and pub");
+    assert.strictEqual(await dpop.thumbprint(Object.assign({ kid: "k",
+      use: "sig" }, key.publicJwk)), expected,
+      alg + ": kid and use are not thumbprint input");
+    assert.strictEqual(dpop.algOfJwk(key.publicJwk), alg);
+
+    var reloaded = JSON.parse(JSON.stringify(key));
+    var made = await dpop.proof({ key: reloaded, htm: "POST",
+      htu: "https://issuer.example/token", accessToken: "t" });
+    var parts = made.proof.split(".");
+    var header = jsonFromB64u(parts[0]);
+    assert.strictEqual(header.alg, alg, alg + ": the reloaded key signs " +
+                       alg);
+    assert.strictEqual(header.jwk.pub, key.publicJwk.pub,
+      alg + ": the reloaded key's proof carries the same public key");
+    assert.strictEqual(header.jwk.priv, undefined,
+      alg + ": and never its private half");
+    var spec = jws.algSpec(alg);
+    assert.ok(jws.verifyOctets(spec, jws.jwkToKey(spec, header.jwk, false),
+      Buffer.from(parts[0] + "." + parts[1], "ascii"),
+      b64uDecode(parts[2])), alg + ": the reloaded key's proof verifies");
+    assert.strictEqual(await dpop.thumbprint(header.jwk), expected,
+      alg + ": and binds to the same jkt");
+  }
+  log.info("[ml-dsa] OK — AKP thumbprints match an independent " +
+           "computation, and a reloaded key signs proofs that verify.");
+  log.debug("Leaving mlDsaKeysThumbprintAndReload().");
+}
+
 // --- the proof, verified by node rather than by this module -----------------
 async function proofIsWellFormedAndVerifies() {
   log.debug("Entering proofIsWellFormedAndVerifies().");
@@ -622,6 +688,7 @@ async function test() {
   await digestsNeedNoWebCrypto();
   jtiIsUnpredictableAndLongEnough();
   await proofIsWellFormedAndVerifies();
+  await mlDsaKeysThumbprintAndReload();
   nonceHandshakeIsRecognised();
   tokenIsPresentedAsDpopNotBearer();
   await symmetricKeysAreRefused();

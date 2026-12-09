@@ -69,6 +69,9 @@ model SdJwtVcKeys {
   @storageKey(#{ class: "ordinary" })
   sdjwtvc_holder_jwk: unknown;
 
+  @storageKey(#{ class: "ordinary" })
+  sdjwtvc_holder_key_alg: unknown;
+
   @storageKey(#{ class: "keypair", optOut: "sdjwtvc_save_holder_key" })
   sdjwtvc_holder_private_jwk: unknown;
 
@@ -101,6 +104,12 @@ model SdJwtVcKeys {
 
   @storageKey(#{ class: "keypair", optOut: "sdjwtvc_save_holder_key" })
   sdjwtvc_refreshed_holder_private_jwk: unknown;
+
+  @storageKey(#{ class: "ordinary" })
+  sdjwtvc_request_enc_alg: unknown;
+
+  @storageKey(#{ class: "ordinary" })
+  sdjwtvc_response_enc_alg: unknown;
 
   @storageKey(#{ class: "ordinary" })
   sdjwtvc_return: unknown;

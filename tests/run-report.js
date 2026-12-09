@@ -4107,8 +4107,20 @@ function buildJobs() {
   // each sign in that key's algorithm, verified by OpenSSL. Needs nothing.
   jobs.push({
     name: "Holder key algorithms (ES256, EdDSA, ES384, ES256K, ES512, " +
-        "PS256, RS256; every wallet signature, in node)",
+        "PS256, RS256, ML-DSA-44/65/87; every wallet signature, in node)",
     script: "holder_key_algs.js",
+    env: {},
+  });
+
+  // The wallet with post-quantum algorithms at every phase: OID4VCI section
+  // 10 request and response encryption to ML-KEM and HPKE-KE (X-Wing) keys,
+  // an ML-DSA-65 issuer's signature through metadata_client, ML-DSA did:key
+  // and SIOPv2 ID Tokens, and presentation step 3's response-mode banner.
+  // Needs nothing.
+  jobs.push({
+    name: "VC wallet post-quantum (ML-KEM / HPKE-KE encryption, ML-DSA " +
+        "issuers, DIDs and ID Tokens, in node)",
+    script: "vc_wallet_pq.js",
     env: {},
   });
 

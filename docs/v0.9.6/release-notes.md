@@ -20,6 +20,29 @@ The compose files, the image mirror and iya-sts's companion name the
 1.1.0 release, which replaces 0.9.5's `1.1.0-candidate` pin. Links to
 iya-sts's documentation name its `v1.1.0` pages.
 
+### Post-quantum algorithms in the VC wallet
+
+The in-browser OpenID4VCI and OpenID4VP wallet can now run every phase
+with post-quantum algorithms:
+
+* **The DPoP key** can be ML-DSA-44, ML-DSA-65 or ML-DSA-87 (RFC 9964). Its
+  `cnf.jkt` thumbprint is computed over `alg`, `kty` and `pub`.
+  [DPoP](dpop.md).
+* **The holder key** can be chosen on issuance step 2, ML-DSA included, and
+  the choice is remembered. It signs the key proof, the Key Binding JWT,
+  the VP JWT and the SIOPv2 ID Token.
+  [SD-JWT VC issuance](sd-jwt-vc-issuance.md).
+* **Credential Request encryption** can use an issuer's ML-KEM or HPKE-KE
+  (X-Wing) key. You choose which key, and the page says which key it used
+  and why. **Credential Response encryption** can use RSA-OAEP-256,
+  ECDH-ES, ML-KEM or HPKE-KE.
+* **An ML-DSA-65 issuer's signatures now verify**: on signed metadata, DID
+  Configuration linkage, *Verify Issuer Key*, *Verify Again* and status
+  lists. Until now these checks only handled RSA and NIST-curve EC keys.
+
+Presentation step 3's banner now names the response mode the request
+actually used, for example `direct_post.jwt`.
+
 ## 0.9.5
 
 0.9.5 replaces 0.9.4 with nothing to migrate. The debugger keeps its

@@ -47,6 +47,10 @@ var jws = require("./jws");
 var cryptoProvider = require("./crypto_provider");
 var vcFormats = require("./vc_formats");
 var dpopLib = require("./dpop");
+// The JWE engines the encrypted Credential Request and Response use for every
+// alg but RSA-OAEP-256: ECDH-ES, ML-KEM and HPKE (docs/v0.9.6/jwe-pq-kem.md).
+var joseJwe = require("./jose_jwe");
+var jweKem = require("./jwe_kem");
 
 // The proof of possession is a JWT of its own media type (OID4VCI Appendix D,
 // the jwt proof type). ES256 because it is what OID4VCI wallets use and what
@@ -97,9 +101,12 @@ function generateHolderKeyPair(alg) {
   var full = cryptoProvider.exportKey(pair, "jwk", { publicOnly: true });
   // Only the members that identify the key: a stray key_ops/ext/alg makes a
   // strict JWK consumer unhappy, and the issuer echoes this object straight
-  // into the credential's cnf claim.
+  // into the credential's cnf claim. An ML-DSA key is the exception that
+  // KEEPS `alg`: RFC 9964 makes it a required member of an AKP key, because
+  // `pub` alone cannot say which parameter set it belongs to.
   var members = { EC: ["kty", "crv", "x", "y"], OKP: ["kty", "crv", "x"],
-                  RSA: ["kty", "n", "e"] }[full.kty] || Object.keys(full);
+                  RSA: ["kty", "n", "e"],
+                  AKP: ["kty", "alg", "pub"] }[full.kty] || Object.keys(full);
   var pub = {};
   members.forEach(function (m) {
     if (full[m] !== undefined) pub[m] = full[m];
@@ -132,23 +139,156 @@ function holderKeysFor(first, count) {
 
 // ---------------------------------------------------------------------------
 // The key an encrypted Credential Response is encrypted to (OID4VCI section
-// 8.2). RSA, because RSA-OAEP-256 is what the issuers advertise. Generated
-// by crypto_provider.js (#463), in pure JS, so it works on a plain-HTTP page.
-// A pure-JS key cannot be non-extractable as the Web Crypto one was; it is
-// made per request, held in memory only and never stored.
+// 8.2). The issuer lists the JWE `alg` values it can encrypt with in
+// credential_response_encryption.alg_values_supported, and the wallet picks
+// one by making a key FOR it: the key's own `alg` member is the choice, and
+// it travels in the request as credential_response_encryption.jwk.
+//
+// RSA-OAEP-256 was the only one until the issuers grew post-quantum ones:
+// iya-sts now lists ECDH-ES, the ML-KEM algorithms of draft-ietf-jose-pqc-kem
+// and the HPKE Key Encryption algorithms, X-Wing (HPKE-10-KE) among them, and
+// a wallet that could only make an RSA key could never ask for any of them.
+// So every Key Encryption algorithm jose_jwe.js can OPEN is offered, and the
+// page shows the issuer's own list beside the choice (vc_encrypt_response_alg)
+// — picking one the issuer did not list is a refusal a person can watch.
+//
+// NOT HPKE Integrated Encryption (`HPKE-n` without `-KE`): it has no `enc`,
+// and section 8.2 makes `enc` a required member of the request, so there is
+// no way to ask for one. iya-sts leaves them out of its list for the same
+// reason.
+//
+// Every key is generated in pure JS — crypto_provider.js for RSA and EC,
+// jwe_kem.js for the KEMs — so this works on a plain-HTTP page. A pure-JS key
+// cannot be non-extractable as the Web Crypto one was; it is made per
+// request, held in memory only and never stored.
 // ---------------------------------------------------------------------------
-function generateResponseEncryptionKey(enc) {
-  log.debug("Entering generateResponseEncryptionKey(). enc=" + enc);
+var KEY_ENCRYPTION_KEM_ALGS = joseJwe.supportedAlgs().filter(function (alg) {
+  return joseJwe.isKemAlg(alg) && !joseJwe.isIntegrated(alg);
+});
+var RESPONSE_ENC_ALGS = ["RSA-OAEP-256", "ECDH-ES", "ECDH-ES+A128KW",
+                         "ECDH-ES+A192KW", "ECDH-ES+A256KW"]
+  .concat(KEY_ENCRYPTION_KEM_ALGS);
+// What the wallet asks for when the person has not chosen: RSA-OAEP-256,
+// which is what this wallet always asked for, so nothing changes for an
+// issuer that lists it.
+var DEFAULT_RESPONSE_ENC_ALG = "RSA-OAEP-256";
+
+// Whether a JWE `alg` is post-quantum or a PQ/T hybrid: the ML-KEM ones and
+// the HPKE suites over an ML-KEM or hybrid KEM. The page says so beside the
+// choice, because "HPKE-10-KE" does not announce itself as X-Wing.
+function isPostQuantumJweAlg(alg) {
+  log.debug("Entering isPostQuantumJweAlg(). alg=" + alg);
+  if (!joseJwe.isKemAlg(alg)) {
+    log.debug("Leaving isPostQuantumJweAlg(). Not a KEM alg.");
+    return false;
+  }
+  var kty = (joseJwe.describeKemAlg(alg) || {}).kty;
+  log.debug("Leaving isPostQuantumJweAlg(). kty=" + kty);
+  return kty === "AKP";
+}
+
+// The alg_values_supported the issuer listed, read the way the step-1 field
+// may hold it (an array, or the comma-separated text of a field).
+function listOf(values) {
+  log.debug("Entering listOf().");
+  var out = (typeof values === "string" ? values.split(",") :
+      [].concat(values || []))
+    .map(function (a) {
+      return String(a).trim();
+    }).filter(Boolean);
+  log.debug("Leaving listOf(). " + out.length);
+  return out;
+}
+
+// Which alg to make the response-encryption key for, and why. `offered` is
+// the issuer's alg_values_supported; `preferred` the person's choice.
+// Returns { alg, advertised, reason }; alg "" when nothing fits.
+function responseEncryptionAlgFor(offered, preferred) {
+  log.debug("Entering responseEncryptionAlgFor(). preferred=" +
+            (preferred || "(none)"));
+  var listed = listOf(offered);
+  var advertised = function (alg) {
+    log.debug("Entering advertised(). " + alg);
+    log.debug("Leaving advertised().");
+    return !listed.length || listed.indexOf(alg) !== -1;
+  };
+  if (preferred && RESPONSE_ENC_ALGS.indexOf(preferred) !== -1) {
+    log.debug("Leaving responseEncryptionAlgFor(). The person's choice.");
+    return { alg: preferred, advertised: advertised(preferred),
+             reason: preferred + " was chosen on this page" +
+                 (advertised(preferred) ? "." : ", and the issuer's " +
+                  "alg_values_supported does NOT list it, so expect the " +
+                  "issuer to refuse.") };
+  }
+  if (advertised(DEFAULT_RESPONSE_ENC_ALG)) {
+    log.debug("Leaving responseEncryptionAlgFor(). The default.");
+    return { alg: DEFAULT_RESPONSE_ENC_ALG, advertised: true,
+             reason: DEFAULT_RESPONSE_ENC_ALG + ", this wallet's default, " +
+                 "which the issuer lists." };
+  }
+  var first = RESPONSE_ENC_ALGS.filter(advertised)[0] || "";
+  log.debug("Leaving responseEncryptionAlgFor(). " + (first || "none"));
+  return { alg: first, advertised: !!first,
+           reason: first ? first + ", the first algorithm the issuer lists " +
+               "that this wallet can open." : "the issuer lists " +
+               listed.join(", ") + " and this wallet opens " +
+               RESPONSE_ENC_ALGS.join(", ") + " — nothing in common." };
+}
+
+function generateResponseEncryptionKey(enc, alg) {
+  var wanted = alg || DEFAULT_RESPONSE_ENC_ALG;
+  log.debug("Entering generateResponseEncryptionKey(). enc=" + enc +
+            ", alg=" + wanted);
+  if (RESPONSE_ENC_ALGS.indexOf(wanted) === -1) {
+    log.debug("Leaving generateResponseEncryptionKey(). Unknown alg.");
+    return Promise.reject(new Error("this wallet makes no " +
+        "response-encryption key for " + JSON.stringify(wanted) + "; it " +
+        "makes one for " + RESPONSE_ENC_ALGS.join(", ") + "."));
+  }
   log.debug("Leaving generateResponseEncryptionKey().");
+  // A turn of the event loop first: RSA and ML-KEM key generation are
+  // synchronous, and the status line saying "Rebuilding the request" should
+  // paint before the page stops for them.
   return new Promise(function (resolve) {
     setTimeout(resolve, 0);
   }).then(function () {
-    var pair = cryptoProvider.generateKeyPair("rsa", { bits: 2048 });
-    var jwk = cryptoProvider.exportKey(cryptoProvider.publicKeyOf(pair), "jwk");
+    if (wanted === "RSA-OAEP-256") {
+      var pair = cryptoProvider.generateKeyPair("rsa", { bits: 2048 });
+      var jwk = cryptoProvider.exportKey(cryptoProvider.publicKeyOf(pair),
+                                         "jwk");
+      log.debug("Leaving generateResponseEncryptionKey(). RSA.");
+      return {
+        publicJwk: { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: wanted,
+                     use: "enc" },
+        privateKey: pair,
+        alg: wanted,
+        enc: enc
+      };
+    }
+    if (joseJwe.isEcdh(wanted)) {
+      // P-256, which is what HAIP names and every issuer here accepts for
+      // ECDH-ES; the curve is in the key, so the issuer needs nothing else.
+      var ec = cryptoProvider.generateKeyPair("ec-p256");
+      var ecPub = cryptoProvider.exportKey(cryptoProvider.publicKeyOf(ec),
+                                           "jwk");
+      log.debug("Leaving generateResponseEncryptionKey(). ECDH.");
+      return {
+        publicJwk: { kty: "EC", crv: ecPub.crv, x: ecPub.x, y: ecPub.y,
+                     alg: wanted, use: "enc" },
+        privateKey: cryptoProvider.exportKey(ec, "jwk"),
+        alg: wanted,
+        enc: enc
+      };
+    }
+    // ML-KEM or HPKE Key Encryption: jwe_kem.js makes the pair as JWKs —
+    // kty AKP with `pub`/`priv` for the ML-KEM and hybrid KEMs, EC or OKP for
+    // the classical HPKE suites — each naming exactly this one alg.
+    var kem = joseJwe.generateKemKeyPair(wanted);
+    log.debug("Leaving generateResponseEncryptionKey(). KEM.");
     return {
-      publicJwk: { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RSA-OAEP-256",
-                   use: "enc" },
-      privateKey: pair,
+      publicJwk: kem.publicJwk,
+      privateKey: kem.privateJwk,
+      alg: wanted,
       enc: enc
     };
   });
@@ -171,7 +311,13 @@ function generateResponseEncryptionKey(enc) {
 // module still decides is WHICH algorithm, which is a wallet question rather
 // than a JOSE one: under Holder of Key the key being proved is the DPoP key,
 // and a wallet may have chosen RS256 for that.
-var PROOF_ALGS = { ES256: true, RS256: true };
+//
+// The ML-DSA three are here for the same reason RS256 is: a DPoP key made for
+// one of them (dpop.js offers exactly these, RFC 9964's registered AKP algs)
+// becomes the holder key under Holder of Key, and its proof is signed with
+// that algorithm or not at all — an AKP key signs one `alg` only.
+var PROOF_ALGS = { ES256: true, RS256: true, "ML-DSA-44": true,
+                   "ML-DSA-65": true, "ML-DSA-87": true };
 
 // The JWS the proof is signed with: { algId, headerAlg } (vc_formats.jwsFor).
 // A DPoP key under Holder of Key names its own alg; a holder key made here
@@ -535,18 +681,18 @@ function encodeForm(params) {
 }
 
 // ---------------------------------------------------------------------------
-// Reading a Credential Response, encrypted or not (OID4VCI section 10).
+// The Credential Response, decrypted.
 //
 // An encrypted one is a JWE in compact serialization with media type
 // application/jwt: the content key is wrapped to the key this wallet supplied
 // in the request, so unwrapping it here is the only way to see the credential —
 // and the private half never left the browser.
 //
-// Written out against RFC 7516 rather than through client/src/jose_jwe.js: that
-// module covers every algorithm a JWE may use, while what a wallet has to open
-// here is the one it asked for, with a non-extractable private key it generated
-// itself. Keeping this to that one path is what lets the key stay
-// non-extractable.
+// RSA-OAEP-256 is written out against RFC 7516 here, as it always was, so the
+// steps are visible and the key stays the crypto_provider.js object it was
+// made as. Every other alg — ECDH-ES, ML-KEM, HPKE — is jose_jwe.js's, the
+// same engine the JWT Tools and Encryption pages decrypt with, given the
+// private JWK generateResponseEncryptionKey() made.
 // ---------------------------------------------------------------------------
 function decryptJweResponse(compact, encryption) {
   log.debug("Entering decryptJweResponse().");
@@ -566,6 +712,27 @@ function decryptJweResponse(compact, encryption) {
                                         "open it with."));
   }
   var header = metadataClient.b64uToJson(parts[0]);
+  var keyAlg = encryption.alg || DEFAULT_RESPONSE_ENC_ALG;
+  // The issuer must encrypt with the alg of the key it was given — the key's
+  // `alg` member IS the request. Said here by name, because the engine below
+  // would otherwise fail on a key of the wrong type with a message about
+  // the key rather than about the issuer's choice.
+  if (header.alg !== keyAlg) {
+    log.debug("Leaving decryptJweResponse(). alg mismatch.");
+    return Promise.reject(new Error("the issuer encrypted the response " +
+        "with alg " + header.alg + ", but the key this wallet sent is for " +
+        keyAlg + ", so it cannot be opened."));
+  }
+  if (keyAlg !== "RSA-OAEP-256") {
+    log.debug("Leaving decryptJweResponse(). alg=" + header.alg + ", enc=" +
+              header.enc + ", by jose_jwe.js.");
+    return joseJwe.decryptCompact({ jwe: String(compact).trim(),
+                                    key: encryption.privateKey })
+      .then(function (opened) {
+        log.debug("decryptJweResponse(): opened.");
+        return JSON.parse(opened.plaintext);
+      });
+  }
   var bits = header.enc === "A128GCM" ? 128 : 256;
   log.debug("Leaving decryptJweResponse(). alg=" + header.alg + ", enc=" +
             header.enc);
@@ -612,6 +779,17 @@ function decryptJweResponse(compact, encryption) {
 // The `enc` comes from enc_values_supported, which IS a list, because it is a
 // property of the endpoint rather than of the key.
 // ---------------------------------------------------------------------------
+// The algorithms this wallet can ENCRYPT a request with, and the key each
+// needs. RSA-OAEP-256 was the only one, and it was what every issuer
+// published; iya-sts now publishes an ML-KEM-768 key and an X-Wing
+// (HPKE-10-KE) key beside its RSA one, so a wallet that skipped every
+// non-RSA key could never send a post-quantum request. The list is the same
+// as the response side's: everything jose_jwe.js performs with an `enc`.
+var REQUEST_ENC_ALGS = RESPONSE_ENC_ALGS.slice();
+
+// The default alg is no longer a constant — it is the alg of whichever key is
+// chosen — but the name is kept for the callers and tests that read it as
+// "the classical one".
 var REQUEST_ENC_ALG = "RSA-OAEP-256";
 
 // What this wallet can actually perform, most preferred first. Kept separate
@@ -620,6 +798,46 @@ var REQUEST_ENC_ALG = "RSA-OAEP-256";
 // read, which is a far worse failure than declining to encrypt.
 var REQUEST_ENC_PREFERENCE = ["A256GCM", "A128GCM"];
 
+// Why one offered key cannot be used, or "" when it can. The KEM keys are
+// checked by jwe_kem.js's own reader, which knows each alg's kty, curve and
+// public-key length — the same check the presentation wallet makes before it
+// encrypts a direct_post.jwt answer (vp_protocols.js kemKeyCheck()).
+function requestKeyProblem(k) {
+  log.debug("Entering requestKeyProblem(). alg=" + (k && k.alg));
+  if (k.use && k.use !== "enc") {
+    log.debug("Leaving requestKeyProblem(). use.");
+    return "use=" + k.use;
+  }
+  if (!k.alg) {
+    log.debug("Leaving requestKeyProblem(). No alg.");
+    return "no alg, which section 10 requires";
+  }
+  if (REQUEST_ENC_ALGS.indexOf(k.alg) === -1) {
+    log.debug("Leaving requestKeyProblem(). Unsupported alg.");
+    return "alg " + k.alg + (joseJwe.isIntegrated(k.alg) ?
+        ", HPKE Integrated Encryption, which has no enc" : "");
+  }
+  if (k.alg === "RSA-OAEP-256") {
+    var rsaOk = k.kty === "RSA" && !!k.n && !!k.e;
+    log.debug("Leaving requestKeyProblem(). RSA " + rsaOk);
+    return rsaOk ? "" : "not an RSA public key";
+  }
+  if (joseJwe.isEcdh(k.alg)) {
+    var ecOk = k.kty === "EC" && !!k.crv && !!k.x && !!k.y;
+    log.debug("Leaving requestKeyProblem(). ECDH " + ecOk);
+    return ecOk ? "" : "not an EC public key";
+  }
+  try {
+    jweKem.readKey(k.alg, k, false);
+  } catch (e) {
+    log.debug("Leaving requestKeyProblem(). Unreadable " + k.alg + " key: " +
+              e.message);
+    return "an unusable " + k.alg + " key: " + e.message;
+  }
+  log.debug("Leaving requestKeyProblem(). Usable.");
+  return "";
+}
+
 // Read the issuer's offer and decide what, if anything, the wallet would send.
 //
 // Always returns an object, never null, because "the issuer does not offer
@@ -627,12 +845,23 @@ var REQUEST_ENC_PREFERENCE = ["A256GCM", "A128GCM"];
 // and a pane has to be able to say which. `usable` says whether encryption can
 // be performed; `required` says whether the issuer insists; the two together
 // are what make a blocked state describable rather than just broken.
-function requestEncryptionOffer(vciMetadata) {
-  log.debug("Entering requestEncryptionOffer().");
+//
+// `preferredAlg` is the person's choice from issuance step 2's menu
+// (vc_encrypt_request_alg): the key with that alg is used when the issuer
+// published one. Without a choice the wallet takes the first key it can use,
+// IN THE ISSUER'S ORDER — section 10 leaves the choice to the wallet, and the
+// issuer's order is the one choice that is not this wallet's invention. The
+// choice is by alg rather than by kid because an issuer's kids can change on
+// every start (iya-sts derives them from the key material), and a remembered
+// kid would then name nothing. `candidates` lists every usable key, so the
+// page can offer exactly those.
+function requestEncryptionOffer(vciMetadata, preferredAlg) {
+  log.debug("Entering requestEncryptionOffer(). preferred=" +
+            (preferredAlg || "(none)"));
   var offer = (vciMetadata || {}).credential_request_encryption;
   if (!offer) {
     log.debug("Leaving requestEncryptionOffer(). Not offered.");
-    return { offered: false, required: false, usable: false,
+    return { offered: false, required: false, usable: false, candidates: [],
              reason: "This issuer does not advertise " +
                  "credential_request_encryption, so the " +
                      "Credential Request is sent as plain JSON over TLS." };
@@ -641,66 +870,88 @@ function requestEncryptionOffer(vciMetadata) {
   var keys = ((offer.jwks || {}).keys) || [];
   if (!keys.length) {
     log.debug("Leaving requestEncryptionOffer().");
-    return { offered: true, required: required, usable: false,
+    return { offered: true, required: required, usable: false, candidates: [],
              reason: "credential_request_encryption.jwks contains no keys, " +
                  "so there is nothing to " +
                      "encrypt to." + (required ?
                          " The issuer nevertheless requires encryption, so " +
                      "this Credential Endpoint cannot be used." : "") };
   }
-  // Section 10 leaves the choice open when several keys are offered ("any may
-  // be selected based on the information about each key"). This wallet takes
-  // the first key it can actually use, and says which — a silent pick among
-  // several keys is the sort of thing that makes a failure unexplainable later.
-  var chosen = null;
+  // A silent pick among several keys is the sort of thing that makes a
+  // failure unexplainable later, so every key is either a candidate or named
+  // in `skipped` with its reason.
+  var candidates = [];
   var skipped = [];
   for (var i = 0; i < keys.length; i++) {
     var k = keys[i];
-    if (k.use && k.use !== "enc") { skipped.push((k.kid || "#" + i) + " (use=" +
-        k.use + ")"); continue; }
-    if (!k.alg) { skipped.push((k.kid || "#" + i) +
-        " (no alg, which section 10 requires)"); continue; }
-    if (k.alg !== REQUEST_ENC_ALG) { skipped.push((k.kid || "#" + i) +
-        " (alg " + k.alg + ")"); continue; }
-    if (k.kty !== "RSA" || !k.n || !k.e) { skipped.push((k.kid || "#" + i) +
-        " (not an RSA public key)"); continue; }
-    chosen = k;
-    break;
+    var problem = requestKeyProblem(k);
+    if (problem) {
+      skipped.push((k.kid || "#" + i) + " (" + problem + ")");
+    } else {
+      candidates.push(k);
+    }
   }
-  if (!chosen) {
+  if (!candidates.length) {
     log.debug("Leaving requestEncryptionOffer().");
     return { offered: true, required: required, usable: false, skipped: skipped,
+             candidates: [],
              reason: "None of the " + keys.length +
                  " key(s) offered can be used: this wallet encrypts " +
-                     "with " + REQUEST_ENC_ALG + ". Skipped " +
+                     "with " + REQUEST_ENC_ALGS.join(", ") + ". Skipped " +
                          skipped.join(", ") + "." };
+  }
+  var chosen = null;
+  var why = "";
+  if (preferredAlg) {
+    chosen = candidates.filter(function (c) {
+      return c.alg === preferredAlg;
+    })[0] || null;
+    why = chosen ? "chosen on this page" :
+        "the issuer publishes no usable " + preferredAlg + " key, so the " +
+        "first key it lists that this wallet can use";
+  }
+  if (!chosen) {
+    chosen = candidates[0];
+    why = why || "the first key the issuer lists that this wallet can use";
   }
   var encs = offer.enc_values_supported || [];
   var enc = "";
   for (var j = 0; j < REQUEST_ENC_PREFERENCE.length; j++) {
-    if (encs.indexOf(REQUEST_ENC_PREFERENCE[j]) !== -1) { enc =
-        REQUEST_ENC_PREFERENCE[j]; break; }
+    if (encs.indexOf(REQUEST_ENC_PREFERENCE[j]) !== -1) {
+      enc = REQUEST_ENC_PREFERENCE[j];
+      break;
+    }
   }
+  var summary = candidates.map(function (c) {
+    return { alg: c.alg, kid: c.kid || "",
+             postQuantum: isPostQuantumJweAlg(c.alg) };
+  });
   if (!enc) {
     log.debug("Leaving requestEncryptionOffer().");
     return { offered: true, required: required, usable: false, skipped: skipped,
+             candidates: summary,
              reason: "This issuer's enc_values_supported (" +
                  (encs.join(", ") || "empty") + ") has " +
                      "nothing in common with what this wallet performs (" +
                      REQUEST_ENC_PREFERENCE.join(", ") + ")." };
   }
+  var pq = isPostQuantumJweAlg(chosen.alg);
   // zip is advertised by the issuer, never chosen unilaterally: "If absent then
   // no compression algorithms are supported". This wallet does not compress, so
   // the header carries no zip and the issuer decrypts without inflating.
-  log.debug("Leaving requestEncryptionOffer(). kid=" + chosen.kid + ", enc=" +
-            enc);
+  log.debug("Leaving requestEncryptionOffer(). kid=" + chosen.kid + ", alg=" +
+            chosen.alg + ", enc=" + enc);
   return {
     offered: true, required: required, usable: true, skipped: skipped,
-    jwk: chosen, kid: chosen.kid || "", alg: REQUEST_ENC_ALG, enc: enc,
+    candidates: summary,
+    jwk: chosen, kid: chosen.kid || "", alg: chosen.alg, enc: enc,
+    postQuantum: pq,
     zipSupported: (offer.zip_values_supported || []).slice(),
     reason: "Encrypting to " + (chosen.kid ? "key " +
         chosen.kid : "the issuer's key") +
-            " with " + REQUEST_ENC_ALG + " / " + enc + "."
+            " with " + chosen.alg + " / " + enc +
+            (pq ? " (post-quantum key establishment)" : "") +
+            " — " + why + "."
   };
 }
 
@@ -710,15 +961,34 @@ function requestEncryptionOffer(vciMetadata) {
 // a JWT, so the plaintext is the request JSON and the whole thing is the JWT.
 // The media type is set by the caller to application/jwt, which is what tells
 // the issuer to decrypt rather than parse.
+//
+// RSA-OAEP-256 is written out step by step, as it always was. Every other alg
+// — ECDH-ES and the ML-KEM and HPKE Key Encryption ones — is jose_jwe.js's,
+// which takes the alg from the offer (the key's own, as section 10 requires)
+// and the `ek` header an ML-KEM or HPKE-KE JWE carries.
 function encryptRequestBody(body, offer) {
-  log.debug("Entering encryptRequestBody(). enc=" + (offer || {}).enc);
+  log.debug("Entering encryptRequestBody(). alg=" + (offer || {}).alg +
+            ", enc=" + (offer || {}).enc);
   if (!offer || !offer.usable) {
     log.debug("Leaving encryptRequestBody().");
     return Promise.reject(new Error("there is no usable issuer key to " +
                           "encrypt this request to."));
   }
+  if (offer.alg && offer.alg !== "RSA-OAEP-256") {
+    var extra = { typ: "JWT" };
+    if (offer.kid) extra.kid = offer.kid;
+    log.debug("Leaving encryptRequestBody(). By jose_jwe.js.");
+    return joseJwe.encryptCompact({
+      alg: offer.alg, enc: offer.enc, plaintext: JSON.stringify(body),
+      key: offer.jwk, header: extra
+    }).then(function (sealed) {
+      log.debug("encryptRequestBody(): sealed, " + sealed.jwe.length +
+                " characters.");
+      return sealed.jwe;
+    });
+  }
   var bits = offer.enc === "A128GCM" ? 128 : 256;
-  var header = { alg: offer.alg, enc: offer.enc, typ: "JWT" };
+  var header = { alg: "RSA-OAEP-256", enc: offer.enc, typ: "JWT" };
   // Only when the key has one — section 10 conditions the header on the key
   // carrying a kid, and inventing one would name a key the issuer never
   // published.
@@ -916,6 +1186,11 @@ module.exports = {
   requestEncryptionOffer: requestEncryptionOffer,
   encryptRequestBody: encryptRequestBody,
   REQUEST_ENC_ALG: REQUEST_ENC_ALG,
+  REQUEST_ENC_ALGS: REQUEST_ENC_ALGS,
+  RESPONSE_ENC_ALGS: RESPONSE_ENC_ALGS,
+  DEFAULT_RESPONSE_ENC_ALG: DEFAULT_RESPONSE_ENC_ALG,
+  responseEncryptionAlgFor: responseEncryptionAlgFor,
+  isPostQuantumJweAlg: isPostQuantumJweAlg,
   REQUEST_ENC_PREFERENCE: REQUEST_ENC_PREFERENCE,
   readCredentialResponse: readCredentialResponse,
   extractCredential: extractCredential,
