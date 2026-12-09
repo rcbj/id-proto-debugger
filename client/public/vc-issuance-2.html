@@ -217,6 +217,9 @@ function vcSetAllPanes(expand) {
                 <option value="EdDSA-Ed25519">EdDSA-Ed25519</option>
                 <option value="EdDSA-Ed448">EdDSA-Ed448</option>
                 <option value="ES256K">ES256K</option>
+                <option value="ML-DSA-44">ML-DSA-44</option>
+                <option value="ML-DSA-65">ML-DSA-65</option>
+                <option value="ML-DSA-87">ML-DSA-87</option>
               </select>
             <input class="btn2" id="vc_dpop_regenerate_button" type="button" value="New Key Pair"
                    onclick="return vcissuance2.regenerateDpopKey();" />
@@ -285,6 +288,27 @@ function vcSetAllPanes(expand) {
             <p><input class="btn2" id="vc_download_key_button" type="button" value="Download Key Pair" onclick="return vcissuance2.downloadHolderKey();" title="Save the holder key pair (both halves, as a JWK pair) to a file. This is the only copy you get if the key pair is not kept in localStorage." /></p>
           </td>
           <td><pre class="vc-json" id="vc_holder_jwk">&nbsp;</pre></td>
+        </tr>
+        <tr>
+          <td><div class="tooltip"><label for="vc_holder_key_alg">Holder key algorithm</label><span class="tooltiptext">The JWS algorithm the holder key is made for. It signs the key proof here, and later the SD-JWT Key Binding JWT, the jwt_vc_json VP JWT and the SIOPv2 ID Token, and its public half goes into the credential's cnf. "Follow the issuer" takes the first of this wallet's algorithms that the issuer lists in proof_signing_alg_values_supported (shown below); the ML-DSA ones are RFC 9964's post-quantum AKP keys. An mdoc's device key is always ES256. Under Holder of Key the credential is bound to the DPoP key instead, and this choice waits until that is turned off.</span></div></td>
+          <td>
+            <select id="vc_holder_key_alg" name="vc_holder_key_alg"
+                    onchange="return vcissuance2.onHolderKeyAlgChange();">
+                <option value="" selected="selected">Follow the issuer</option>
+                <option value="ES256">ES256</option>
+                <option value="EdDSA">EdDSA</option>
+                <option value="Ed25519">Ed25519</option>
+                <option value="ES384">ES384</option>
+                <option value="ES256K">ES256K</option>
+                <option value="ES512">ES512</option>
+                <option value="PS256">PS256</option>
+                <option value="RS256">RS256</option>
+                <option value="ML-DSA-44">ML-DSA-44</option>
+                <option value="ML-DSA-65">ML-DSA-65</option>
+                <option value="ML-DSA-87">ML-DSA-87</option>
+              </select>
+            <span class="vc-note" id="vc_holder_key_alg_note">&nbsp;</span>
+          </td>
         </tr>
         <tr>
           <td>
@@ -357,24 +381,30 @@ function vcSetAllPanes(expand) {
         <tr>
           <td>
             <div class="tooltip"><label for="vc_encrypt_response">Encrypt the response</label>
-              <span class="tooltiptext">Section 10. The wallet sends a public key and the issuer returns a JWE instead of JSON, which this page then decrypts. Only offered when the issuer advertises credential_response_encryption.</span>
+              <span class="tooltiptext">Section 10. The wallet sends a public key and the issuer returns a JWE instead of JSON, which this page then decrypts. Only offered when the issuer advertises credential_response_encryption. The menu beside the box is the alg the wallet makes its key for: RSA-OAEP-256, ECDH-ES, the post-quantum ML-KEM algorithms and the HPKE Key Encryption ones (HPKE-10-KE is X-Wing). Those the issuer's alg_values_supported does not list are marked, and may be refused.</span>
             </div>
           </td>
           <td>
             <input type="checkbox" id="vc_encrypt_response" name="vc_encrypt_response"
                    onchange="return vcissuance2.onRequestOptionsChange();" />
+            <select id="vc_encrypt_response_alg" name="vc_encrypt_response_alg"
+                    title="The JWE alg of the key this wallet makes for the response"
+                    onchange="return vcissuance2.onResponseEncAlgChange();"></select>
             <span class="vc-note" id="vc_encrypt_note">&nbsp;</span>
           </td>
         </tr>
         <tr>
           <td>
             <div class="tooltip"><label for="vc_encrypt_request">Encrypt the request</label>
-              <span class="tooltiptext">Section 10, the other direction. The ISSUER publishes keys in credential_request_encryption.jwks and the wallet encrypts the Credential Request to one of them, sending it as application/jwt instead of JSON. Unlike the response side there is no alg_values_supported: the JWE alg is the alg of the key chosen from the JWKS. Only offered when the issuer advertises credential_request_encryption.</span>
+              <span class="tooltiptext">Section 10, the other direction. The ISSUER publishes keys in credential_request_encryption.jwks and the wallet encrypts the Credential Request to one of them, sending it as application/jwt instead of JSON. Unlike the response side there is no alg_values_supported: the JWE alg is the alg of the key chosen from the JWKS. The menu beside the box chooses that key by its alg (RSA-OAEP-256, ML-KEM-768, HPKE-10-KE …), offering only the keys this wallet can encrypt to; left on the first entry it takes the first such key in the issuer's order. Only offered when the issuer advertises credential_request_encryption.</span>
             </div>
           </td>
           <td>
             <input type="checkbox" id="vc_encrypt_request" name="vc_encrypt_request"
                    onchange="return vcissuance2.onRequestOptionsChange();" />
+            <select id="vc_encrypt_request_alg" name="vc_encrypt_request_alg"
+                    title="Which of the issuer's published keys the request is encrypted to, by its alg"
+                    onchange="return vcissuance2.onRequestEncAlgChange();"></select>
             <span class="vc-note" id="vc_encrypt_request_note">&nbsp;</span>
           </td>
         </tr>

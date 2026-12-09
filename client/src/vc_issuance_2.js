@@ -106,12 +106,58 @@ function status(id, text, cls) {
 // (proof_signing_alg_values_supported) that the credential's format can use
 // afterwards — vc_formats.holderKeyAlgFor() decides, so nobody has to pick a
 // valid pair (#475). ES256 when the issuer says nothing.
+//
+// Unless the person PICKED one (vc_holder_key_alg, stored as HOLDER_KEY_ALG):
+// the default is classical-first, so an ML-DSA holder key is something a
+// person asks for, and once asked for it is remembered the way the DPoP alg
+// is — the next issuance makes the same kind of key.
+function chosenHolderKeyAlg() {
+  log.debug("Entering chosenHolderKeyAlg().");
+  var box = el("vc_holder_key_alg");
+  var chosen = box ? box.value : (sdJwtVc.get(sdJwtVc.KEYS.HOLDER_KEY_ALG) ||
+      "");
+  log.debug("Leaving chosenHolderKeyAlg(). " + (chosen || "(follow)"));
+  return chosen || "";
+}
+
 function holderKeyAlg() {
   log.debug("Entering holderKeyAlg().");
   var cfg = sdJwtVc.storedRequestConfig();
-  var alg = vcFormats.holderKeyAlgFor(cfg.proofAlgs, cfg.format);
+  var alg = vcFormats.holderKeyAlgFor(cfg.proofAlgs, cfg.format,
+                                      chosenHolderKeyAlg());
   log.debug("Leaving holderKeyAlg(). " + (alg || "none"));
   return { alg: alg, cfg: cfg };
+}
+
+// The note beside the menu: what the issuer accepts, what this key is, and
+// — the case worth saying — a chosen algorithm the issuer did not list, or
+// one the credential's format overrides.
+function renderHolderKeyAlgNote() {
+  log.debug("Entering renderHolderKeyAlgNote().");
+  var want = holderKeyAlg();
+  var chosen = chosenHolderKeyAlg();
+  var listed = String(want.cfg.proofAlgs || "").split(",").map(function (a) {
+    return a.trim();
+  }).filter(Boolean);
+  var text = "The issuer's proof_signing_alg_values_supported: " +
+      (listed.join(", ") || "(not stated)") + ". This key: " +
+      (want.alg || "none — nothing in common") + ".";
+  if (chosen && want.alg !== chosen) {
+    text += " " + chosen + " was chosen, but " + (want.cfg.format ===
+        "mso_mdoc" ? "an mdoc's device key is ES256 here" :
+        "this wallet cannot present a " + want.cfg.format + " credential " +
+        "with a " + chosen + " key") + ", so " + (want.alg || "no key") +
+        " is what is made.";
+  } else if (chosen && listed.length && listed.indexOf(chosen) === -1) {
+    text += " The issuer does not list " + chosen + ", so expect it to " +
+        "refuse the key proof.";
+  }
+  if (sdJwtVc.usingHolderOfKey()) {
+    text += " Holder of Key is on: the credential is bound to the DPoP key, " +
+        "whose algorithm the DPoP pane chooses.";
+  }
+  setText("vc_holder_key_alg_note", text);
+  log.debug("Leaving renderHolderKeyAlgNote().");
 }
 
 function generateHolderKey() {
@@ -141,10 +187,25 @@ function loadOrGenerateHolderKey() {
   var pub = sdJwtVc.getJson(sdJwtVc.KEYS.HOLDER_JWK);
   var priv = sdJwtVc.getJson(sdJwtVc.KEYS.HOLDER_PRIVATE_JWK);
   var cfg = sdJwtVc.storedRequestConfig();
+  var chosen = chosenHolderKeyAlg();
+  // A key of another kind than the one the person chose is not reused
+  // either: choosing ML-DSA-65 and getting yesterday's P-256 key would make
+  // the menu a lie. Compared through jwsFor(), because an EdDSA key and an
+  // Ed25519 one are the same key under two names.
+  if (pub && priv && chosen) {
+    var signsAs = vcFormats.jwsFor(pub, [chosen]);
+    if (!signsAs || !signsAs.accepted) {
+      log.debug("loadOrGenerateHolderKey(): the stored " + pub.kty +
+                " key is not a " + chosen + " key.");
+      pub = null;
+    }
+  }
   // A stored key this issuer would refuse is not reused: the request it
-  // signed would fail, naming the algorithm rather than the key.
-  if (pub && priv && !vcFormats.holderKeyFits(pub, cfg.proofAlgs,
-                                              cfg.format)) {
+  // signed would fail, naming the algorithm rather than the key. Not when the
+  // person chose the algorithm, though — that choice may be one the issuer
+  // does not list, on purpose.
+  if (pub && priv && !chosen && !vcFormats.holderKeyFits(pub, cfg.proofAlgs,
+                                                         cfg.format)) {
     log.debug("loadOrGenerateHolderKey(): the stored " + pub.kty + " " +
               (pub.crv || "") + " key does not fit " + cfg.proofAlgs + ".");
     pub = null;
@@ -647,6 +708,7 @@ function regenerateHolderKey() {
   log.debug("Entering regenerateHolderKey().");
   generateHolderKey().then(function (pub) {
     setJson("vc_holder_jwk", pub);
+    renderHolderKeyAlgNote();
     // A new key invalidates the proof built for the old one, so build another.
     request.proof = "";
     request.proofs = [];
@@ -668,6 +730,23 @@ function regenerateHolderKey() {
   });
   log.debug("Leaving regenerateHolderKey().");
   return false;
+}
+
+// A new choice of algorithm is a new key, exactly as for the DPoP key: the
+// key pane would otherwise show a key of the old kind beside a menu naming
+// the new one. Remembered, so the next issuance makes the same kind.
+function onHolderKeyAlgChange() {
+  log.debug("Entering onHolderKeyAlgChange().");
+  var box = el("vc_holder_key_alg");
+  var chosen = box ? box.value : "";
+  if (chosen) {
+    sdJwtVc.set(sdJwtVc.KEYS.HOLDER_KEY_ALG, chosen);
+  } else {
+    sdJwtVc.remove(sdJwtVc.KEYS.HOLDER_KEY_ALG);
+  }
+  renderHolderKeyAlgNote();
+  log.debug("Leaving onHolderKeyAlgChange(). " + (chosen || "(follow)"));
+  return regenerateHolderKey();
 }
 
 // The key the credential will be bound to, which under Holder of Key is the
@@ -880,7 +959,8 @@ function prepareRequest() {
       el("vc_encrypt_response").checked) ||
                         !!((issuerEncryption() || {}).encryption_required);
   var encryptionReady = wantsEncryption
-    ? vciWallet.generateResponseEncryptionKey(chosenEnc())
+    ? vciWallet.generateResponseEncryptionKey(chosenEnc(),
+                                              chosenResponseEncAlg().alg)
         .then(function (material) { request.encryption = material; })
     : Promise.resolve().then(function () { request.encryption = null; });
   log.debug("Leaving prepareRequest().");
@@ -989,6 +1069,112 @@ function chosenEnc() {
   return offered[0] || "A256GCM";
 }
 
+// Which JWE alg the response-encryption key is made for: the person's choice
+// (vc_encrypt_response_alg, remembered as RESPONSE_ENC_ALG) or, without one,
+// vci_wallet's default against the issuer's alg_values_supported.
+function chosenResponseEncAlg() {
+  log.debug("Entering chosenResponseEncAlg().");
+  // The STORED choice, not the menu's value: the menu shows the default
+  // when nothing was chosen, and reading that back would report the default
+  // as the person's choice. onResponseEncAlgChange() stores what is picked.
+  var preferred = sdJwtVc.get(sdJwtVc.KEYS.RESPONSE_ENC_ALG) || "";
+  var verdict = vciWallet.responseEncryptionAlgFor(
+    (issuerEncryption() || {}).alg_values_supported || [], preferred);
+  log.debug("Leaving chosenResponseEncAlg(). " + (verdict.alg || "none"));
+  return verdict;
+}
+
+// The menu of response-encryption algs: every one this wallet can open, the
+// ones the issuer lists first and the rest marked, so choosing one the issuer
+// will refuse is possible and visibly so.
+function renderResponseEncAlgMenu(encryption) {
+  log.debug("Entering renderResponseEncAlgMenu().");
+  var box = el("vc_encrypt_response_alg");
+  if (!box) {
+    log.debug("Leaving renderResponseEncAlgMenu(). No menu.");
+    return;
+  }
+  var listed = (encryption && encryption.alg_values_supported) || [];
+  var verdict = chosenResponseEncAlg();
+  var algs = vciWallet.RESPONSE_ENC_ALGS;
+  var ordered = algs.filter(function (a) {
+    return listed.indexOf(a) !== -1;
+  }).concat(algs.filter(function (a) {
+    return listed.indexOf(a) === -1;
+  }));
+  box.innerHTML = "";
+  ordered.forEach(function (alg) {
+    var opt = document.createElement("option");
+    opt.value = alg;
+    opt.textContent = alg +
+        (vciWallet.isPostQuantumJweAlg(alg) ? " (post-quantum)" : "") +
+        (listed.length && listed.indexOf(alg) === -1 ?
+         " — not advertised" : "");
+    box.appendChild(opt);
+  });
+  box.value = verdict.alg || "";
+  box.disabled = !encryption;
+  log.debug("Leaving renderResponseEncAlgMenu(). " + verdict.alg);
+}
+
+// The menu of the issuer's request-encryption keys this wallet can use, by
+// alg. The first entry is "the issuer's first", which is what happens when
+// nothing is chosen.
+function renderRequestEncAlgMenu(reqOffer) {
+  log.debug("Entering renderRequestEncAlgMenu().");
+  var box = el("vc_encrypt_request_alg");
+  if (!box) {
+    log.debug("Leaving renderRequestEncAlgMenu(). No menu.");
+    return;
+  }
+  box.innerHTML = "";
+  var first = document.createElement("option");
+  first.value = "";
+  first.textContent = "The issuer's first usable key";
+  box.appendChild(first);
+  var seen = {};
+  (reqOffer.candidates || []).forEach(function (c) {
+    if (seen[c.alg]) {
+      return;
+    }
+    seen[c.alg] = true;
+    var opt = document.createElement("option");
+    opt.value = c.alg;
+    opt.textContent = c.alg + (c.postQuantum ? " (post-quantum)" : "") +
+        (c.kid ? " — " + c.kid : "");
+    box.appendChild(opt);
+  });
+  var stored = sdJwtVc.get(sdJwtVc.KEYS.REQUEST_ENC_ALG) || "";
+  box.value = seen[stored] ? stored : "";
+  box.disabled = !reqOffer.usable;
+  log.debug("Leaving renderRequestEncAlgMenu(). " + (box.value || "(first)"));
+}
+
+// A new response alg is a new key, so the request is rebuilt; remembered.
+function onResponseEncAlgChange() {
+  log.debug("Entering onResponseEncAlgChange().");
+  var box = el("vc_encrypt_response_alg");
+  if (box && box.value) {
+    sdJwtVc.set(sdJwtVc.KEYS.RESPONSE_ENC_ALG, box.value);
+  }
+  log.debug("Leaving onResponseEncAlgChange().");
+  return onRequestOptionsChange();
+}
+
+// Another of the issuer's keys means another JWE, so the request is rebuilt;
+// remembered by alg (empty: the issuer's first).
+function onRequestEncAlgChange() {
+  log.debug("Entering onRequestEncAlgChange().");
+  var box = el("vc_encrypt_request_alg");
+  if (box && box.value) {
+    sdJwtVc.set(sdJwtVc.KEYS.REQUEST_ENC_ALG, box.value);
+  } else {
+    sdJwtVc.remove(sdJwtVc.KEYS.REQUEST_ENC_ALG);
+  }
+  log.debug("Leaving onRequestEncAlgChange().");
+  return onRequestOptionsChange();
+}
+
 function requestedBatchSize() {
   log.debug("Entering requestedBatchSize().");
   var wanted = parseInt((el("vc_batch_size") && el("vc_batch_size").value) ||
@@ -1033,13 +1219,17 @@ function renderRequestOptions() {
   } else {
     var algs = (encryption.alg_values_supported || []).join(", ");
     var encs = (encryption.enc_values_supported || []).join(", ");
+    var respAlg = chosenResponseEncAlg();
     setText("vc_encrypt_note",
       "This issuer supports alg " + (algs || "—") + " and enc " + (encs ||
           "—") +
       (encryption.encryption_required ?
        " and REQUIRES encryption." : ". Encryption is optional.") +
-      " This wallet implements RSA-OAEP-256.");
+      " Response key: " + (respAlg.reason || "—") +
+      (vciWallet.isPostQuantumJweAlg(respAlg.alg) ?
+       " That is post-quantum key establishment." : ""));
   }
+  renderResponseEncAlgMenu(encryption);
 
   // The request side. Its availability is decided by the wallet module rather
   // than by reading the metadata here, because the decision is not "is it
@@ -1049,6 +1239,7 @@ function renderRequestOptions() {
   // for the module's own use; asking it again here is what keeps the checkbox
   // and the request that gets sent from disagreeing.
   var reqOffer = requestEncryptionOffer();
+  renderRequestEncAlgMenu(reqOffer);
   var reqBox = el("vc_encrypt_request");
   if (reqBox) reqBox.disabled = !reqOffer.usable;
   if (!reqOffer.usable && reqBox) reqBox.checked = false;
@@ -1095,7 +1286,8 @@ function requestEncryptionOffer() {
   var published = issuerRequestEncryption();
   log.debug("Leaving requestEncryptionOffer().");
   return vciWallet.requestEncryptionOffer(
-    published ? { credential_request_encryption: published } : {});
+    published ? { credential_request_encryption: published } : {},
+    sdJwtVc.get(sdJwtVc.KEYS.REQUEST_ENC_ALG) || "");
 }
 
 // Whether the assembled request will actually be encrypted: the box, or the
@@ -2032,6 +2224,11 @@ function onload() {
       )) sdJwtVc.forgetStoredHolderPrivateKeys();
   renderHolderKeyStorageNote();
 
+  var holderAlgBox = el("vc_holder_key_alg");
+  if (holderAlgBox) {
+    holderAlgBox.value = sdJwtVc.get(sdJwtVc.KEYS.HOLDER_KEY_ALG) || "";
+  }
+
   var claims = showTokens();
   showRequestConfig(claims);
   // A pre-authorized offer has no OIDC leg behind it: the token request is
@@ -2040,6 +2237,7 @@ function onload() {
   loadOrGenerateHolderKey()
     .then(function (pub) {
       setJson("vc_holder_jwk", pub);
+      renderHolderKeyAlgNote();
       renderDpopPane();
       // Build the request now, so the pane shows what approving will send.
       // Deliberately NOT conditional on having an access token: the key
@@ -2090,6 +2288,9 @@ module.exports = {
   denyIssuance: denyIssuance,
   regenerateHolderKey: regenerateHolderKey,
   downloadHolderKey: downloadHolderKey,
+  onHolderKeyAlgChange: onHolderKeyAlgChange,
+  onResponseEncAlgChange: onResponseEncAlgChange,
+  onRequestEncAlgChange: onRequestEncAlgChange,
   onSaveHolderKeyChange: onSaveHolderKeyChange,
   togglePane: togglePane,
   extractCredential: extractCredential,

@@ -72,6 +72,17 @@ var KEYS = {
   // private half never leaves the browser).
   HOLDER_JWK: "sdjwtvc_holder_jwk",
   HOLDER_PRIVATE_JWK: "sdjwtvc_holder_private_jwk",
+  // The algorithm the person CHOSE for the holder key on issuance step 2
+  // (vc_holder_key_alg), or absent to follow the issuer's
+  // proof_signing_alg_values_supported (vc_formats.holderKeyAlgFor()). Kept
+  // like the DPoP alg below, so an ML-DSA choice survives the next issuance.
+  HOLDER_KEY_ALG: "sdjwtvc_holder_key_alg",
+  // The JWE `alg` chosen for each direction of OID4VCI section 10: the key
+  // the wallet makes for the Credential RESPONSE, and which of the issuer's
+  // published keys the Credential REQUEST is encrypted to (by alg, since an
+  // issuer's kids can change on every start). Absent: the wallet's default.
+  RESPONSE_ENC_ALG: "sdjwtvc_response_enc_alg",
+  REQUEST_ENC_ALG: "sdjwtvc_request_enc_alg",
   // Which OID4VCI Appendix H use case the workflow is running.
   USE_CASE: "sdjwtvc_use_case",
   // The issuer's WEBSITE: the page where a person asks for a Credential Offer,
@@ -839,7 +850,8 @@ function rememberDpopNonce(nonce) {
 // generation in Credential History, and the credential is the only thing that
 // actually knows which key it is bound to.
 //
-// Comparison is on the public coordinates — x/y for EC, n for RSA — which is
+// Comparison is on the public coordinates — x/y for EC, n for RSA, alg and
+// pub for AKP — which is
 // the same test step 4 uses to decide whether a pasted key is the bound one.
 // ---------------------------------------------------------------------------
 function samePublicKey(a, b) {
@@ -859,6 +871,11 @@ function samePublicKey(a, b) {
   if (a.kty === "OKP") {
     log.debug("Leaving samePublicKey().");
     return a.crv === b.crv && a.x === b.x;
+  }
+  // RFC 9964: an ML-DSA key is its parameter set and its public bytes.
+  if (a.kty === "AKP") {
+    log.debug("Leaving samePublicKey(). AKP.");
+    return a.alg === b.alg && a.pub === b.pub;
   }
   log.debug("Leaving samePublicKey().");
   return false;
@@ -885,6 +902,11 @@ function publicHalfOf(privateJwk) {
   if (privateJwk.kty === "OKP") {
     log.debug("Leaving publicHalfOf().");
     return { kty: "OKP", crv: privateJwk.crv, x: privateJwk.x };
+  }
+  // A private AKP JWK carries pub beside priv (RFC 9964 section 3).
+  if (privateJwk.kty === "AKP") {
+    log.debug("Leaving publicHalfOf(). AKP.");
+    return { kty: "AKP", alg: privateJwk.alg, pub: privateJwk.pub };
   }
   log.debug("Leaving publicHalfOf().");
   return null;
@@ -1134,8 +1156,9 @@ function summarizeCredential(serialized) {
   summary.nbf = payload.nbf || 0;
   summary.exp = payload.exp || 0;
   summary.disclosures = (parsed.disclosures || []).length;
-  summary.boundKey = (payload.cnf && payload.cnf.jwk && payload.cnf.jwk.x) ||
-      "";
+  // `pub` for an ML-DSA (AKP) key, which has no x.
+  summary.boundKey = (payload.cnf && payload.cnf.jwk &&
+                      (payload.cnf.jwk.x || payload.cnf.jwk.pub)) || "";
   summary.signature = parsed.signature || "";
   log.debug("Leaving summarizeCredential(). vct=" + summary.vct);
   return summary;

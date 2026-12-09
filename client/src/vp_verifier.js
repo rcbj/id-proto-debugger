@@ -270,13 +270,16 @@ function decodeJwt(compact) {
            payload: decodeJsonPart(parts[1]) };
 }
 
-// RFC 7638 thumbprint of an EC or OKP public key, base64url.
+// RFC 7638 thumbprint of an EC, OKP, AKP or RSA public key, base64url. An
+// AKP key's required members are alg, kty and pub (RFC 9964 section 4).
 function jwkThumbprint(jwk) {
   log.debug("Entering jwkThumbprint().");
   var canonical = jwk.kty === "EC" ?
       JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })
     : jwk.kty === "OKP" ?
       JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x })
+    : jwk.kty === "AKP" ?
+      JSON.stringify({ alg: jwk.alg, kty: jwk.kty, pub: jwk.pub })
     : JSON.stringify({ e: jwk.e, kty: jwk.kty, n: jwk.n });
   log.debug("Leaving jwkThumbprint().");
   return bytes.bytesToB64u(nobleSha256(bytes.strBytes(canonical)));
@@ -285,9 +288,11 @@ function jwkThumbprint(jwk) {
 function publicPart(jwk) {
   log.debug("Entering publicPart().");
   var out = {};
-  ["kty", "crv", "x", "y", "n", "e", "kid", "use", "alg"].forEach(
+  ["kty", "crv", "x", "y", "n", "e", "pub", "kid", "use", "alg"].forEach(
     function (k) {
-      if (jwk && jwk[k] !== undefined) out[k] = jwk[k];
+      if (jwk && jwk[k] !== undefined) {
+        out[k] = jwk[k];
+      }
     });
   log.debug("Leaving publicPart().");
   return out;
@@ -2038,11 +2043,20 @@ function jwtVcIssuerUrl(iss) {
 // The members that make a public key, and nothing else: what a signature is
 // verified with, so a stray use, alg or kid on a document's key cannot
 // refuse a signature the key itself verifies.
+//
+// Except for an AKP key (RFC 9964), whose `alg` IS part of the key — the
+// same `pub` bytes mean nothing without the parameter set — and whose
+// public half is `pub`. Without them an ML-DSA-65 issuer's key, status list
+// signer or holder key reached the verifier as a bare `{ kty: "AKP" }`.
 function keyMembers(jwk) {
   log.debug("Entering keyMembers().");
   var out = {};
-  ["kty", "crv", "x", "y", "n", "e"].forEach(function (k) {
-    if (jwk && jwk[k] !== undefined) out[k] = jwk[k];
+  var members = jwk && jwk.kty === "AKP" ? ["kty", "alg", "pub"] :
+      ["kty", "crv", "x", "y", "n", "e"];
+  members.forEach(function (k) {
+    if (jwk && jwk[k] !== undefined) {
+      out[k] = jwk[k];
+    }
   });
   log.debug("Leaving keyMembers().");
   return out;

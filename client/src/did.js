@@ -148,7 +148,17 @@ var CODECS = [
   { code: 0x1201, name: "p384-pub", kty: "EC", crv: "P-384", length: 49,
    compressed: true },
   { code: 0x1202, name: "p521-pub", kty: "EC", crv: "P-521", length: 67,
-   compressed: true }
+   compressed: true },
+  // RFC 9964's ML-DSA public keys, as the multicodec table's draft entries
+  // name them (mldsa-44-pub and so on) and as iya-sts writes an ML-DSA-44
+  // holder's did:key (oid4vc/vc_data_integrity.ts). An AKP key has no curve:
+  // the parameter set is its `alg`, and the bytes are `pub` as they are.
+  { code: 0x1210, name: "mldsa-44-pub", kty: "AKP", alg: "ML-DSA-44",
+   length: 1312 },
+  { code: 0x1211, name: "mldsa-65-pub", kty: "AKP", alg: "ML-DSA-65",
+   length: 1952 },
+  { code: 0x1212, name: "mldsa-87-pub", kty: "AKP", alg: "ML-DSA-87",
+   length: 2592 }
 ];
 
 function codecFor(match) {
@@ -371,14 +381,21 @@ function didJwkToJwk(did) {
 function jwkToDidKey(jwk) {
   log.debug("Entering jwkToDidKey().");
   var codec = codecFor(function (c) {
-    return c.kty === jwk.kty && c.crv === jwk.crv;
+    return c.kty === jwk.kty && (jwk.kty === "AKP" ? c.alg === jwk.alg :
+                                 c.crv === jwk.crv);
   });
   if (!codec) {
-    throw new Error("did:key has no multicodec for a " + jwk.kty + " key on " +
-                    jwk.crv + ".");
+    throw new Error("did:key has no multicodec for a " + jwk.kty + " key " +
+                    (jwk.kty === "AKP" ? "for " + jwk.alg : "on " + jwk.crv) +
+                    ".");
   }
   var keyBytes;
-  if (codec.compressed) {
+  if (codec.kty === "AKP") {
+    if (!jwk.pub) {
+      throw new Error("an AKP did:key needs pub.");
+    }
+    keyBytes = metadataClient.b64uToBytes(jwk.pub);
+  } else if (codec.compressed) {
     if (!jwk.x || !jwk.y) throw new Error("an EC did:key needs both x and y " +
         "to compress the point.");
     keyBytes = compressPoint(jwk.crv, metadataClient.b64uToBytes(jwk.x),
@@ -423,6 +440,11 @@ function didKeyToJwk(did) {
     throw new Error("a " + codec.name + " key is " + codec.length +
                     " bytes; this carries " +
                     keyBytes.length + ".");
+  }
+  if (codec.kty === "AKP") {
+    log.debug("Leaving didKeyToJwk(). AKP.");
+    return { kty: "AKP", alg: codec.alg,
+             pub: metadataClient.bytesToB64u(keyBytes) };
   }
   if (!codec.compressed) {
     log.debug("Leaving didKeyToJwk().");
@@ -782,11 +804,18 @@ function publicPart(jwk) {
     return {};
   }
   var out = { kty: jwk.kty };
-  if (jwk.crv) out.crv = jwk.crv;
-  if (jwk.x) out.x = jwk.x;
-  if (jwk.y) out.y = jwk.y;
-  if (jwk.n) out.n = jwk.n;
-  if (jwk.e) out.e = jwk.e;
+  // An AKP key (RFC 9964) is its alg and pub; dropping them left an
+  // ML-DSA-65 issuer's key in a DID document as a bare { kty: "AKP" }, which
+  // "Verify Issuer Key" could then match against nothing.
+  ["crv", "x", "y", "n", "e"].forEach(function (m) {
+    if (jwk[m]) {
+      out[m] = jwk[m];
+    }
+  });
+  if (jwk.kty === "AKP") {
+    out.alg = jwk.alg;
+    out.pub = jwk.pub;
+  }
   log.debug("Leaving publicPart().");
   return out;
 }
