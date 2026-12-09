@@ -2860,6 +2860,11 @@
       "group": "client/src/sd_jwt_vc.js"
     },
     {
+      "key": "sdjwtvc_holder_key_alg",
+      "class": "ordinary",
+      "group": "client/src/sd_jwt_vc.js"
+    },
+    {
       "key": "sdjwtvc_holder_private_jwk",
       "class": "keypair",
       "group": "client/src/sd_jwt_vc.js",
@@ -2923,9 +2928,19 @@
       "optOut": "sdjwtvc_save_holder_key"
     },
     {
+      "key": "sdjwtvc_request_enc_alg",
+      "class": "ordinary",
+      "group": "client/src/sd_jwt_vc.js"
+    },
+    {
       "key": "sdjwtvc_request_mechanism",
       "class": "ordinary",
       "group": "client/src/vc_issuance_1.js"
+    },
+    {
+      "key": "sdjwtvc_response_enc_alg",
+      "class": "ordinary",
+      "group": "client/src/sd_jwt_vc.js"
     },
     {
       "key": "sdjwtvc_return",

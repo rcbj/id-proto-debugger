@@ -884,11 +884,18 @@ function chooseSubjectSyntax(clientMetadata, preferred) {
   return both[0] || null;
 }
 
+// The public members of a holder key. An ML-DSA key (RFC 9964's AKP) is its
+// alg and pub — without them a did:jwk, did:key or JWK Thumbprint subject
+// made from one named no key at all.
 function publicJwk(jwk) {
   log.debug("Entering publicJwk().");
   var out = {};
-  ["kty", "crv", "x", "y", "n", "e"].forEach(function (m) {
-    if (jwk && jwk[m] !== undefined) out[m] = jwk[m];
+  var members = jwk && jwk.kty === "AKP" ? ["kty", "alg", "pub"] :
+      ["kty", "crv", "x", "y", "n", "e"];
+  members.forEach(function (m) {
+    if (jwk && jwk[m] !== undefined) {
+      out[m] = jwk[m];
+    }
   });
   log.debug("Leaving publicJwk().");
   return out;
@@ -1139,14 +1146,20 @@ function refusalFields(params, reason) {
 // The wallet's own metadata, POSTed to a request_uri whose
 // request_uri_method is post (OpenID4VP 1.0 section 5.10 and 10).
 // ---------------------------------------------------------------------------
+// The ML-DSA rows (RFC 9964) are what this wallet now both verifies an
+// issuer's signature with (metadata_client.js through jws.js) and signs a
+// Key Binding JWT or VP JWT with, when the holder key chosen on issuance
+// step 2 is one.
+var WALLET_PQ_ALGS = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"];
+
 function walletMetadata() {
   log.debug("Entering walletMetadata().");
   log.debug("Leaving walletMetadata().");
   return {
     vp_formats_supported: {
-      "dc+sd-jwt": { "sd-jwt_alg_values": ["ES256"],
-                     "kb-jwt_alg_values": ["ES256"] },
-      jwt_vc_json: { alg_values: ["ES256"] },
+      "dc+sd-jwt": { "sd-jwt_alg_values": ["ES256"].concat(WALLET_PQ_ALGS),
+                     "kb-jwt_alg_values": ["ES256"].concat(WALLET_PQ_ALGS) },
+      jwt_vc_json: { alg_values: ["ES256"].concat(WALLET_PQ_ALGS) },
       ldp_vc: { proof_type_values: ["DataIntegrityProof"],
                 cryptosuite_values: ["bbs-2023", "ecdsa-jcs-2019"] },
       mso_mdoc: { issuerauth_alg_values: [-7], deviceauth_alg_values: [-7] }

@@ -40,6 +40,12 @@ var log = bunyan.createLogger({
 });
 // JWS verification against a JWKS is crypto_provider.js's (#463).
 var provider = require("./crypto_provider");
+// The JWS engine, for every algorithm the WebCrypto-shaped table below does
+// not name: EdDSA, ES256K and — the reason it is here — RFC 9964's ML-DSA
+// with its AKP keys, which an issuer signing its metadata, its DID
+// configuration, an SD-JWT VC or a status list with ML-DSA-65 publishes.
+// jws.js requires nothing of this module, so this closes no cycle.
+var jws = require("./jws");
 
 // --- escaping ---------------------------------------------------------------
 // Every table below is built by string concatenation from a document fetched
@@ -308,7 +314,9 @@ async function verifyJwsWithJwks(token, jwks, label) {
       header.alg === "none") throw new Error('unsigned JWT (alg "' +
       header.alg + '").');
   var params = jwsAlgParams(header.alg);
-  if (!params) throw new Error("unsupported JWS algorithm: " + header.alg);
+  if (!params && !engineVerifies(header.alg)) {
+    throw new Error("unsupported JWS algorithm: " + header.alg);
+  }
 
   var keys = (jwks && jwks.keys) || [];
   if (!keys.length) throw new Error("the JWKS carries no keys.");
@@ -318,9 +326,16 @@ async function verifyJwsWithJwks(token, jwks, label) {
 
   var data = new TextEncoder().encode(parts[0] + "." + parts[1]);
   var sig = b64uToBytes(parts[2]);
+  if (!params) {
+    var viaEngine = verifyWithEngine(header, candidates, data, sig);
+    log.debug("Leaving verifyJwsWithJwks(). Through the JWS engine.");
+    return viaEngine;
+  }
   for (var i = 0; i < candidates.length; i++) {
     var material = jwkForImport(candidates[i]);
-    if (!material) continue;
+    if (!material) {
+      continue;
+    }
     try {
       // crypto_provider.js verifies (#463): pure JS, every deployment. JWS
       // ECDSA is raw r || s and RSA-PSS's salt is the hash length, which
@@ -332,10 +347,58 @@ async function verifyJwsWithJwks(token, jwks, label) {
                 "(no kid)" };
       }
     } catch (e) {
-      // wrong key for this alg — try the next one
+      // Wrong key for this alg (an EC key offered to an RSA signature, a
+      // point off the curve): not a verdict about the token, so the next
+      // candidate is tried and the miss only noted.
+      log.debug("Caught in verifyJwsWithJwks(): " + ((e && e.message) || e));
     }
   }
   log.debug("Leaving verifyJwsWithJwks().");
+  return { valid: false, header: header, kid: header.kid || "(no kid)" };
+}
+
+// Whether jws.js can verify a header alg that jwsAlgParams() does not name.
+// Asymmetric only: an HMAC alg in a document verified against a published
+// JWKS is the RFC 8725 section 3.1 confusion, and `none` was refused above.
+function engineVerifies(alg) {
+  log.debug("Entering engineVerifies(). alg=" + alg);
+  var family = "";
+  try {
+    family = jws.algForHeader(alg, alg === "EdDSA" ? new Uint8Array(32) :
+                              null).family;
+  } catch (e) {
+    log.debug("Caught in engineVerifies(): " + ((e && e.message) || e));
+  }
+  var ok = ["ec", "okp", "pq"].indexOf(family) !== -1;
+  log.debug("Leaving engineVerifies(). " + ok);
+  return ok;
+}
+
+// The candidates tried through jws.js: the key's kty must be the family's
+// (AKP for ML-DSA, whose `alg` must also be the header's — RFC 9964 binds an
+// AKP key to one algorithm), and EdDSA's curve is read from the key, as
+// RFC 8037 puts it there.
+function verifyWithEngine(header, candidates, data, sig) {
+  log.debug("Entering verifyWithEngine(). alg=" + header.alg);
+  for (var i = 0; i < candidates.length; i++) {
+    var jwk = candidates[i];
+    try {
+      if (jwk.kty === "AKP" && jwk.alg && jwk.alg !== header.alg) {
+        continue;
+      }
+      var keyBytes = jwk.kty === "OKP" ? b64uToBytes(jwk.x || "") : null;
+      var spec = jws.algForHeader(header.alg, keyBytes);
+      var key = jws.jwkToKey(spec, jwk, false);
+      if (jws.verifyOctets(spec, key, data, sig)) {
+        log.debug("Leaving verifyWithEngine(). Valid.");
+        return { valid: true, header: header, kid: jwk.kid || "(no kid)" };
+      }
+    } catch (e) {
+      // A key of another kind than the alg needs: the next one is tried.
+      log.debug("Caught in verifyWithEngine(): " + ((e && e.message) || e));
+    }
+  }
+  log.debug("Leaving verifyWithEngine(). No key verified it.");
   return { valid: false, header: header, kid: header.kid || "(no kid)" };
 }
 

@@ -83,6 +83,19 @@ revision that defines a JWE `alg`, the `ek` header and a JOSE KDF.
   and an mdoc presentation passes over an AKP key, which has no RFC 7638
   thumbprint for the session transcript. See `docs/v0.9.6/vc/reference-presentation.md`.
 
+* **The VC issuance wallet** (`vc-issuance-2.html`): OpenID4VCI section 10 in
+  both directions. The **Credential Request** is encrypted to one key from
+  the issuer's `credential_request_encryption.jwks`, with that key's `alg`
+  (ML-KEM-768, HPKE-10-KE and the rest included). By default that is the
+  first key the wallet can use, in the issuer's order, and the person can
+  choose another by `alg` from `vc_encrypt_request_alg`. The **Credential
+  Response** key is made for the `alg` chosen from `vc_encrypt_response_alg`
+  (RSA-OAEP-256 by default, plus ECDH-ES, ML-KEM-* and HPKE-*-KE), and the
+  response is opened by `jose_jwe.js`. The Integrated HPKE algorithms are
+  left out, because section 10 needs an `enc`. `tests/vc_wallet_pq.js` runs
+  each algorithm in node, opening each request with the issuer's key and
+  each response with the wallet's.
+
 ## iya-sts
 
 iya-sts #82 implements the same algorithms on the other end. It is the test

@@ -234,6 +234,23 @@ function theDpopMenuIsComplete() {
   log.debug("Leaving theDpopMenuIsComplete().");
 }
 
+// The holder key menu on issuance step 2: every algorithm vc_formats.js can
+// make a holder key for, plus the empty "Follow the issuer" entry, and
+// nothing else. A key the wallet cannot make would fail at the moment it is
+// chosen, and a missing ML-DSA entry is exactly how a post-quantum holder key
+// would stay unreachable from the page while the engine could make one.
+function theHolderKeyMenuIsComplete() {
+  log.debug("Entering theHolderKeyMenuIsComplete().");
+  var formats = paths.requireSharedModule(
+    [__dirname + "/../client/src/vc_formats.js", __dirname + "/vc_formats.js"],
+    "vc_formats.js");
+  assertMenuOffers("vc-issuance-2.html", "vc_holder_key_alg",
+    [""].concat(formats.HOLDER_KEY_ALGS),
+    "The holder key was always chosen from the issuer's list until the " +
+    "ML-DSA keys were added, which nobody could have picked otherwise.");
+  log.debug("Leaving theHolderKeyMenuIsComplete().");
+}
+
 function test() {
   log.debug("Entering test().");
   assert.ok(publicDir(), "client/public was not found beside this test or in " +
@@ -242,6 +259,7 @@ function test() {
   everySignatureMenuIsComplete();
   everyEncryptionMenuIsComplete();
   theDpopMenuIsComplete();
+  theHolderKeyMenuIsComplete();
   log.info("Test completed successfully.");
   log.debug("Leaving test().");
 }

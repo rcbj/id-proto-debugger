@@ -683,9 +683,11 @@ function holderKeyMatches(jwk) {
     log.debug("Leaving holderKeyMatches().");
     return false;
   }
+  // sd_jwt_vc's comparison knows every key type, an ML-DSA (AKP) key's
+  // alg and pub included; comparing crv, x and y alone called any two AKP
+  // keys — and any two RSA keys — the same key.
   log.debug("Leaving holderKeyMatches().");
-  return holder.kty === jwk.kty && holder.crv === jwk.crv &&
-      holder.x === jwk.x && holder.y === jwk.y;
+  return sdJwtVc.samePublicKey(holder, jwk);
 }
 
 function isoOf(seconds) {
@@ -770,8 +772,8 @@ function renderCredentialPicker() {
     return '<option value="' + i + '"' + (i === showing ?
         ' selected="selected"' : '') + '>' +
            "credential " + (i + 1) + " of " + credentials.length +
-           (key && key.x ? " — bound to key " + String(key.x).slice(0, 12) +
-            "…" : "") +
+           (key && (key.x || key.pub) ? " — bound to key " +
+            String(key.x || key.pub).slice(0, 12) + "…" : "") +
            "</option>";
   }).join("");
   row.style.display = "";

@@ -133,7 +133,9 @@ Four panes, plus a fifth — **Credential Offer** — shown only when an offer b
 The `sdjwtvc=1` query parameter puts the debugger into this workflow: it shows a banner saying so, starts the Authorization Code request with the configuration from step 1, and — once the user has authenticated and `oauth2_oidc_2.html` has exchanged the code for tokens — sends the browser on to step 2. Without the parameter neither page behaves any differently.
 
 ### Step 2 — Approve and request (`vc-issuance-2.html`)
-Shows the access / ID / refresh tokens the OIDC leg obtained (and the decoded ID token claims), generates an **ES256 holder key pair** in the browser (the private half never leaves it), and asks the user to approve the issuance.
+Shows the access / ID / refresh tokens the OIDC leg obtained (and the decoded ID token claims), generates a **holder key pair** in the browser (the private half never leaves it), and asks the user to approve the issuance.
+
+**The holder key's algorithm is a choice** (`vc_holder_key_alg`, remembered as `sdjwtvc_holder_key_alg`). Left on *Follow the issuer*, the wallet takes the first of its algorithms the issuer lists in `proof_signing_alg_values_supported`, classical first (ES256 when the issuer says nothing). The menu also offers RFC 9964's **ML-DSA-44, ML-DSA-65 and ML-DSA-87**, made as AKP keys (`kty`, `alg`, `pub`). An ML-DSA holder key signs the key proof (its `jwk` header is the AKP public key) and goes into the credential's `cnf`. Later it signs the SD-JWT Key Binding JWT, the `jwt_vc_json` VP JWT and the SIOPv2 ID Token, and its did:key uses multicodec `0x1210`, `0x1211` or `0x1212`. A chosen algorithm the issuer does not list is still used, and the note under the menu says the issuer may refuse the proof. Two formats override the choice. An mdoc's device key is always ES256. An `ldp_vc` is never given an ML-DSA key, because this wallet implements no ML-DSA Data Integrity cryptosuite and could not present the credential. Changing the menu makes a new key at once, as the DPoP menu does. Under Holder of Key the credential is bound to the DPoP key, which can also be ML-DSA.
 
 The whole request is assembled **before** the user approves — the page fetches a `c_nonce` from the issuer's Nonce Endpoint and signs a proof of possession (`typ: openid4vci-proof+jwt`, the holder public key in the header, the credential issuer as `aud`) on load — so the nonce, the proof (raw and decoded), the JSON body, and a box showing the **fully assembled call** (method, full URL, headers including the Bearer access token, and body) are all there to read first. Approving sends exactly that; because a `c_nonce` is single use and expires, a proof that has gone stale by then is rebuilt and the request retried once. **Deny** sends nothing and returns to step 1.
 
@@ -157,9 +159,21 @@ wallet has to opt into:
 - **Keys to bind** — one proof per key, one credential per proof ([§8.3](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html)),
   capped at the issuer's `batch_credential_issuance.batch_size`. Step 3 then shows every credential that came
   back, with a picker, and verifies whichever is selected — each is bound to *its own* key.
-- **Encrypt the response** — the wallet generates an RSA key, sends the public half as
+- **Encrypt the response** — the wallet generates a key, sends the public half as
   `credential_response_encryption`, and the issuer returns a **JWE** (`application/jwt`) instead of JSON, which the
-  page decrypts in the browser. The private half is generated non-extractable, so it cannot leave the page.
+  page decrypts in the browser. The menu beside the box (`vc_encrypt_response_alg`, remembered) chooses the key's
+  `alg`. It offers RSA-OAEP-256 (the default), ECDH-ES and its key-wrap variants, and the post-quantum **ML-KEM-512/768/1024**
+  (and their `+A…KW` forms) and **HPKE-n-KE** Key Encryption algorithms, where **HPKE-10-KE** is the X-Wing hybrid.
+  The algorithms the issuer's `alg_values_supported` lists come first, and the others are marked *not advertised*.
+  The response is opened by the matching engine (`jose_jwe.js` for every algorithm but RSA-OAEP-256), and a JWE
+  whose `alg` is not the key's is refused. HPKE's Integrated algorithms are not offered, because section 10's JWE
+  needs an `enc`.
+- **Encrypt the request** — section 10's Credential Request encryption, to a key from the issuer's
+  `credential_request_encryption.jwks`. The JWE's `alg` is the chosen key's own and its `kid` is echoed. The menu
+  (`vc_encrypt_request_alg`, remembered by alg) lists the keys this wallet can encrypt to: RSA-OAEP-256, ECDH-ES,
+  ML-KEM-* and HPKE-*-KE, with the post-quantum ones marked. Left on its first entry it takes the first usable key
+  in the issuer's order. The note says which key was used and why: *chosen on this page*, or *the first key the
+  issuer lists that this wallet can use*.
 
 Both controls are disabled, with the reason stated, against an issuer whose metadata does not advertise the
 feature — which is the case for walt.id, and is what the interoperability suite checks.
