@@ -728,6 +728,16 @@ COPY tests/api_krb5_relay.js ./
 # tests/jwk_pem_encoding.js is what catches that, and it caught exactly this
 # when the two tests were first written.
 COPY tests/api_ldap.js tests/ldap_page.js ./
+# LDAP sessions, client certificates and SASL EXTERNAL: tests/api_ldap_session.js
+# drives api/ldap_client.js and api/ldap_sessions.js directly against an
+# in-process directory. They go in a directory of their OWN rather than flat,
+# because both require `ldapjs`, which is not a dependency of this package and
+# cannot be (it is the rcbj/node-ldapjs fork, a submodule of api/): the test
+# puts iya-sts's copy of the same fork, ./sts/node_modules (the COPY
+# --from=iyasts above), on NODE_PATH before it loads them. Its certificates
+# come from x509.js and key_material.js, copied flat below for the PKI jobs.
+COPY api/ldap_client.js api/ldap_sessions.js ./ldap_api/
+COPY tests/api_ldap_session.js ./
 # The PKI workflow's four jobs, and everything they load.
 #
 # The three node-only ones drive the modules directly — the certificate

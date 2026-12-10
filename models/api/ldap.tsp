@@ -3,9 +3,11 @@
 //
 // File: models/api/ldap.tsp
 //
-// LDAP (RFC 4511): seven operations and a limits document. The protocol is
-// BER over a TCP socket, so the whole of it lives in api/ldap_client.js and
-// the page never touches a socket. See docs/v0.9.5/ldap.md.
+// LDAP (RFC 4511): seven operations and a limits document, and the same six
+// non-bind operations on a SESSION — one connection held open across
+// requests (api/ldap_sessions.js). The protocol is BER over a TCP socket, so
+// the whole of it lives in api/ldap_client.js and the page never touches a
+// socket. See docs/v0.9.5/ldap.md.
 //
 // THE THREE OUTCOMES, which every answer below keeps apart:
 //
@@ -58,11 +60,41 @@ model Connection {
 
   /** Only an explicit false turns off certificate verification on ldaps. */
   rejectUnauthorized?: boolean | null;
+
+  /** simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case. */
+  @checkedInCode("api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)")
+  mechanism?: string | null;
+
+  /** EXTERNAL's credentials: an authorization identity (dn:..., u:...),
+   *  sent as written. Absent is no credentials at all. Ignored by simple. */
+  @passthrough
+  authzId?: string | null;
+
+  /** Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's. */
+  @checkedInCode("api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)")
+  caPem?: string | null;
+
+  /** The client certificate, PEM, its chain after it. Needs clientKeyPem. */
+  @checkedInCode("api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)")
+  clientCertificatePem?: string | null;
+
+  /** The client certificate's private key, PEM. Never echoed or logged. */
+  @checkedInCode("api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)")
+  clientKeyPem?: string | null;
+
+  /** The private key's passphrase, if it is encrypted. Never echoed. */
+  clientKeyPassphrase?: string | null;
+
+  /** The client certificate and key as one PKCS#12 file, in base64. */
+  @checkedInCode("api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)")
+  clientPkcs12?: string | null;
+
+  /** The PKCS#12 file's passphrase. Never echoed. */
+  clientPkcs12Passphrase?: string | null;
 }
 
 /** A search (RFC 4511 section 4.5). */
-model SearchRequest {
-  ...Connection;
+model SearchFields {
 
   /** The search base. Empty is the root DSE. */
   @passthrough
@@ -86,8 +118,7 @@ model SearchRequest {
 }
 
 /** An add (RFC 4511 section 4.7). */
-model AddRequest {
-  ...Connection;
+model AddFields {
 
   /** The DN of the entry to create. */
   @checkedInCode("api/ldap_client.js: an empty DN is refused (ELDAPNODN)")
@@ -101,8 +132,7 @@ model AddRequest {
 }
 
 /** A delete (RFC 4511 section 4.8). */
-model DeleteRequest {
-  ...Connection;
+model DeleteFields {
 
   /** The DN of the entry to remove. */
   @checkedInCode("api/ldap_client.js: an empty DN is refused (ELDAPNODN)")
@@ -127,8 +157,7 @@ model Change {
 }
 
 /** A modify (RFC 4511 section 4.6), which is also how membership changes. */
-model ModifyRequest {
-  ...Connection;
+model ModifyFields {
 
   /** The DN of the entry to change. */
   @checkedInCode("api/ldap_client.js: an empty DN is refused (ELDAPNODN)")
@@ -142,8 +171,7 @@ model ModifyRequest {
 }
 
 /** A modifyDN (RFC 4511 section 4.9): a rename, or a move as well. */
-model ModifyDnRequest {
-  ...Connection;
+model ModifyDnFields {
 
   /** The DN of the entry to rename. */
   @checkedInCode("api/ldap_client.js: dn and newRdn are both required (ELDAPNODN)")
@@ -161,8 +189,7 @@ model ModifyDnRequest {
 }
 
 /** A compare (RFC 4511 section 4.10). */
-model CompareRequest {
-  ...Connection;
+model CompareFields {
 
   /** The DN of the entry. */
   @checkedInCode("api/ldap_client.js: dn and attribute are both required (ELDAPNODN)")
@@ -177,6 +204,46 @@ model CompareRequest {
   /** The value it is compared against. */
   @passthrough
   value?: unknown;
+}
+
+// The one-shot requests: the connection, then the operation's own members,
+// in the order the handler checks them. A session's operation takes the
+// operation's members alone — its connection is the session's.
+
+/** A one-shot search. */
+model SearchRequest {
+  ...Connection;
+  ...SearchFields;
+}
+
+/** A one-shot add. */
+model AddRequest {
+  ...Connection;
+  ...AddFields;
+}
+
+/** A one-shot delete. */
+model DeleteRequest {
+  ...Connection;
+  ...DeleteFields;
+}
+
+/** A one-shot modify. */
+model ModifyRequest {
+  ...Connection;
+  ...ModifyFields;
+}
+
+/** A one-shot modifyDN. */
+model ModifyDnRequest {
+  ...Connection;
+  ...ModifyDnFields;
+}
+
+/** A one-shot compare. */
+model CompareRequest {
+  ...Connection;
+  ...CompareFields;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,10 +268,50 @@ model Target {
 
 /** The bind that preceded the operation. The password is never echoed. */
 model BindReport {
+  /** simple or EXTERNAL. An api from before sessions omits it. */
+  mechanism?: "simple" | "EXTERNAL";
+
   dn: string;
   anonymous: boolean;
   passwordChars: int32;
   result: ResultCode | null;
+
+  /** EXTERNAL only: the authzId sent, or null when none was. */
+  authzId?: string | null;
+}
+
+/** A certificate, as a reader checks one. */
+model CertificateSummary {
+  subject: string;
+  issuer: string;
+  serialNumber: string;
+  validFrom: string;
+  validTo: string;
+  fingerprint256: string;
+  subjectAltName: string;
+}
+
+/** The client certificate this end was configured to present. */
+model ClientCertificate {
+  ...CertificateSummary;
+
+  /** pem or pkcs12. */
+  source: "pem" | "pkcs12" | null;
+
+  /** That a TLS client sends one only when asked, and is not told. */
+  note: string;
+}
+
+/** What the TLS handshake of an ldaps connection produced. */
+model TlsReport {
+  protocol: string | null;
+  cipher: string | null;
+  verifyServer: boolean;
+  customCa: boolean;
+  authorized: boolean;
+  authorizationError: string | null;
+  serverCertificate: CertificateSummary | null;
+  clientCertificate: ClientCertificate | null;
 }
 
 /** Split rather than summed: a slow connect is the network, a slow bind is
@@ -235,6 +342,12 @@ model Answer {
   target: Target;
   bind: BindReport;
   timing: Timing;
+
+  /** ldaps only. */
+  tls?: TlsReport;
+
+  /** On a session's operation: the session, as it is after it. */
+  session?: SessionView;
 
   /** What was sent, as this service understood it. */
   request?: Record<unknown>;
@@ -271,7 +384,14 @@ model Limits {
   followsReferrals: false;
 
   startTls: false;
+
+  /** ["EXTERNAL"]; [] from an api before sessions. */
   saslMechanisms: string[];
+
+  bindMechanisms?: string[];
+  clientCertificates?: boolean;
+  customCa?: boolean;
+  sessions?: SessionLimits;
   limits: {
     connectTimeout: int64;
     callTimeout: int64;
@@ -279,6 +399,126 @@ model Limits {
     maxEntries: int64;
   };
 }
+
+/** What the sessions will hold. */
+model SessionLimits {
+  available: boolean;
+  maxSessions: int32;
+  maxPerCaller: int32;
+  idleMs: int64;
+  lifetimeMs: int64;
+  operationLimitMs: int64;
+}
+
+/** A session as its page sees it. Never the secret, except on open. */
+model SessionView {
+  id: string;
+
+  /** open, busy (an operation is running), or closed. */
+  state: "open" | "busy" | "closed";
+
+  openedAt: string;
+  lastUsedAt?: string;
+  idleExpiresAt?: string;
+  expiresAt?: string;
+  operations: int32;
+
+  /** Who the connection is bound as, in one line. */
+  boundAs: string;
+
+  /** When closed: client, server, idle-timeout, lifetime or
+   *  operation-timeout. */
+  closedBy?: string;
+
+  reason?: string;
+  closedAt?: string;
+  lifetimeMs?: int64;
+}
+
+/** A session just opened: its view, and the secret every later call on it
+ *  presents as `Authorization: Bearer`. Handed back once. */
+model SessionOpenedView {
+  ...SessionView;
+  secret: string;
+}
+
+/**
+ * Connect + Bind. `session` is null when the directory refused the bind:
+ * a refused bind leaves the connection anonymous, so none is kept.
+ */
+model SessionOpened {
+  operation: "bind";
+  ok: boolean;
+  result: ResultCode | null;
+  diagnosticMessage: string;
+  stoppedAt?: "bind";
+  session: SessionOpenedView | null;
+  target: Target;
+  bind: BindReport;
+  timing: Timing;
+  tls?: TlsReport;
+}
+
+/** What a session's connection is now. */
+model SessionStatus {
+  ok: true;
+  session: SessionView;
+  target: Target;
+  bind: BindReport;
+  tls?: TlsReport;
+}
+
+/** What the unbind did. */
+model UnbindReport {
+  /** The UnbindRequest was written (RFC 4511 section 4.3). */
+  unbindSent: boolean;
+
+  /** The directory closed its end in answer, within a second. */
+  closedAfterUnbind: boolean;
+
+  socketClosed: boolean;
+  closedBy: "client" | "server" | null;
+  ms: int64;
+}
+
+/** Unbind / Disconnect. */
+model SessionClosed {
+  operation: "unbind";
+  ok: true;
+  unbind: UnbindReport;
+  session: SessionView;
+  target: Target;
+  timing: {
+    totalMs: int64;
+  };
+}
+
+/** A session refusal: no such session (404), not its secret (401), an
+ *  operation already running (409), or closed — by the directory, an idle
+ *  or lifetime expiry — which is said once (410). */
+model SessionFailure {
+  error: string;
+  code: string | null;
+  session?: SessionView;
+}
+
+alias SessionRefusals = {
+  @statusCode statusCode: 401;
+  @body body: SessionFailure;
+} | {
+  @statusCode statusCode: 404;
+  @body body: SessionFailure;
+} | {
+  @statusCode statusCode: 409;
+  @body body: SessionFailure;
+} | {
+  @statusCode statusCode: 410;
+  @body body: SessionFailure;
+};
+
+alias SessionAnswers = Ok<Answer> |
+  BadRequest<Failure | IdProtoDebugger.Api.ModelRefusal> |
+  BadGateway<SessionFailure> | SessionRefusals;
 
 alias Answers = Ok<Answer> |
   BadRequest<Failure | IdProtoDebugger.Api.ModelRefusal> |
@@ -347,3 +587,111 @@ op compare(@body body: CompareRequest): Answers;
 @get
 @operationId("ldapLimits")
 op limits(): Ok<Limits>;
+
+/**
+ * Connect + Bind and KEEP the connection: an LDAP session. The answer
+ * carries the session's id and its secret; every later call on it presents
+ * the secret as `Authorization: Bearer <secret>`.
+ */
+@tag("LDAP")
+@route("/ldap/session")
+@post
+@operationId("ldapSessionOpen")
+@checkedInCode("api/ldap_sessions.js: ldapSessionMax and ldapSessionMaxPerCaller, counted by the caller's address before the connection is opened (400, ELDAPSESSIONLIMIT); then every check POST /ldap/bind makes")
+op sessionOpen(@body body: Connection): Ok<SessionOpened> |
+  BadRequest<Failure | IdProtoDebugger.Api.ModelRefusal> |
+  BadGateway<Failure>;
+
+/** What a session's connection is now. */
+@tag("LDAP")
+@route("/ldap/session/{id}")
+@get
+@operationId("ldapSessionStatus")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), a closed one is reported once (410)")
+op sessionStatus(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+): Ok<SessionStatus> | SessionRefusals;
+
+/** Unbind (RFC 4511 section 4.3) and close a session's connection. */
+@tag("LDAP")
+@route("/ldap/session/{id}")
+@delete
+@operationId("ldapSessionClose")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), no operation is running (409), a closed one is reported once (410)")
+op sessionClose(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+): Ok<SessionClosed> | SessionRefusals;
+
+/** Search on a session's connection. */
+@tag("LDAP")
+@route("/ldap/session/{id}/search")
+@post
+@operationId("ldapSessionSearch")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)")
+op sessionSearch(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+  @body body: SearchFields,
+): SessionAnswers;
+
+/** Add an entry on a session's connection. */
+@tag("LDAP")
+@route("/ldap/session/{id}/add")
+@post
+@operationId("ldapSessionAdd")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)")
+op sessionAdd(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+  @body body: AddFields,
+): SessionAnswers;
+
+/** Delete an entry on a session's connection. */
+@tag("LDAP")
+@route("/ldap/session/{id}/delete")
+@post
+@operationId("ldapSessionDelete")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)")
+op sessionDelete(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+  @body body: DeleteFields,
+): SessionAnswers;
+
+/** Modify an entry on a session's connection. */
+@tag("LDAP")
+@route("/ldap/session/{id}/modify")
+@post
+@operationId("ldapSessionModify")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)")
+op sessionModify(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+  @body body: ModifyFields,
+): SessionAnswers;
+
+/** Rename or move an entry on a session's connection. */
+@tag("LDAP")
+@route("/ldap/session/{id}/modifydn")
+@post
+@operationId("ldapSessionModifyDn")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)")
+op sessionModifyDn(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+  @body body: ModifyDnFields,
+): SessionAnswers;
+
+/** Compare on a session's connection. */
+@tag("LDAP")
+@route("/ldap/session/{id}/compare")
+@post
+@operationId("ldapSessionCompare")
+@checkedInCode("api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)")
+op sessionCompare(
+  @path id: string,
+  @header("Authorization") authorization?: string,
+  @body body: CompareFields,
+): SessionAnswers;

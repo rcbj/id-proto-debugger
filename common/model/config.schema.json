@@ -135,6 +135,34 @@
           "description": "Entries one LDAP search returns at most.",
           "x-outbound-policy": true
         },
+        "ldapSessionMax": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647,
+          "exclusiveMinimum": 0,
+          "description": "LDAP sessions (api/ldap_sessions.js) open at once, in all.\nDefault 50."
+        },
+        "ldapSessionMaxPerCaller": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647,
+          "exclusiveMinimum": 0,
+          "description": "LDAP sessions one caller address may hold open. Default 5."
+        },
+        "ldapSessionIdleMs": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647,
+          "exclusiveMinimum": 0,
+          "description": "Milliseconds an LDAP session may sit unused before it is unbound and\nits socket closed. Default 300000."
+        },
+        "ldapSessionLifetimeMs": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647,
+          "exclusiveMinimum": 0,
+          "description": "Milliseconds an LDAP session lives, used or not. Default 1800000."
+        },
         "tlsAllowedPorts": {
           "anyOf": [
             {
