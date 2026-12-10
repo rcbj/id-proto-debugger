@@ -102,7 +102,8 @@ var samlMessage = require("./saml_message");
 // The post-quantum SignatureMethods and the bridge to the engines that
 // perform them. See docs/v0.9.6/xmldsig-pqc.md.
 var xdPqc = require("./xmldsig_pqc");
-var pqc = require("./pqc");
+var pqKeys = require("./pq_xml_keys");
+var x509 = require("./x509");
 var hbs = require("./hbs");
 var certPemToB64 = xmldsig.certPemToB64;
 var pemWrapCert = xmldsig.pemWrapCert;
@@ -1272,20 +1273,38 @@ function generateKeys() {
               'pair…');
     setTimeout(function () {
       try {
-        var pair = pqSpec.family === 'hsslms'
-          ? hbs.hssKeygen({ levels: [{ lms: 'LMS_SHA256_M32_H5',
-                                       lmots: 'LMOTS_SHA256_N32_W8' }] })
-          : pqc.generateAkpKeyPair(pqSpec.alg);
+        if (pqSpec.family !== 'hsslms') {
+          pqKeys.generateWithCertificate(pqSpec, x509,
+              'CN=SAML debugger SP (' + pqSpec.alg + ')').then(function (g) {
+            setVal('saml_sp_private_key', g.privatePem);
+            setVal('saml_sp_public_key', g.certPem);
+            setStatus('saml_call_status', 'Generated a ' + pqSpec.label +
+                      ' key pair and a self-signed certificate (RFC 9881 / ' +
+                      'RFC 9909). The Signature carries the certificate in ' +
+                      'X509Data; register it with the IdP as the SP\'s ' +
+                      'signing certificate. HTTP-POST only: the Redirect ' +
+                      'binding puts the signature in the URL, and this one ' +
+                      'is ' + pqSpec.sigBytes + ' bytes.');
+            saveState();
+            autoBuildRequest();
+          }, function (err) {
+            log.error('generateKeys: ' + err.message);
+            setStatus('saml_call_status', 'Key generation error: ' +
+                      err.message);
+          });
+          return;
+        }
+        var pair = hbs.hssKeygen({ levels: [{
+          lms: 'LMS_SHA256_M32_H5', lmots: 'LMOTS_SHA256_N32_W8' }] });
         setVal('saml_sp_private_key',
                pqBytesToHex(pair.priv || pair.privateKey));
         setVal('saml_sp_public_key',
                pqBytesToHex(pair.pub || pair.publicKey));
-        setStatus('saml_call_status', 'Generated a ' + pqSpec.label + ' key ' +
-                  'pair (hex, not PEM). There is NO CERTIFICATE — the draft ' +
-                  'defines no X.509 profile for one — so the Signature will ' +
-                  'carry a dsig11:DEREncodedKeyValue. HTTP-POST only: the ' +
-                  'Redirect binding puts the signature in the URL, and this ' +
-                  'one is ' + pqSpec.sigBytes + ' bytes.');
+        setStatus('saml_call_status', 'Generated an HSS/LMS key pair (hex, ' +
+                  'not PEM). No X.509 profile is used for one here, so the ' +
+                  'Signature will carry a dsig11:DEREncodedKeyValue. ' +
+                  'HTTP-POST only: this signature is ' + pqSpec.sigBytes +
+                  ' bytes.');
         saveState();
         autoBuildRequest();
       } catch (e) {
@@ -1703,11 +1722,11 @@ function selectedSigAlg() {
 // ---------------------------------------------------------------------------
 // THE POST-QUANTUM HALF, AND THE ONE BINDING THAT CANNOT HAVE IT.
 //
-// The key pair lives in `saml_sp_private_key` / `saml_sp_public_key` holding
-// HEX rather than PEM, which is the convention the Digital Signature page's
-// XML pane and the SAML Assertion generator both use. There is no certificate:
-// the draft defines no X.509 profile for one of these keys, so the public half
-// goes into the Signature as a dsig11:DEREncodedKeyValue.
+// The key pair lives in `saml_sp_private_key` / `saml_sp_public_key`: a
+// PKCS#8 PEM and its RFC 9881 (ML-DSA) or RFC 9909 (SLH-DSA) certificate,
+// which the Signature carries in X509Data and an IdP can register — or the
+// older HEX pair, whose public half goes into a dsig11:DEREncodedKeyValue.
+// pq_xml_keys.js reads both (#639).
 //
 // **THE HTTP-REDIRECT BINDING IS REFUSED, and that is arithmetic rather than
 // caution.** saml-bindings-2.0-os section 3.4.4.1 puts the signature in the
@@ -1732,17 +1751,6 @@ function pqMethod() {
   return (spec && spec.postQuantum) ? spec : null;
 }
 
-function pqHexToBytes(hex) {
-  log.debug("Entering pqHexToBytes().");
-  var clean = String(hex || '').replace(/[^0-9a-fA-F]/g, '');
-  var out = new Uint8Array(clean.length / 2);
-  for (var i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.substr(i * 2, 2), 16);
-  }
-  log.debug("Leaving pqHexToBytes(). " + out.length + " bytes.");
-  return out;
-}
-
 function pqBytesToHex(bytes) {
   log.debug("Entering pqBytesToHex().");
   var view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -1764,15 +1772,14 @@ function pqSigningOptions(spec) {
              certPem: val('saml_sp_public_key') };
   }
   log.debug("Leaving pqSigningOptions(). " + spec.alg + ".");
-  return {
-    signer: xdPqc.signerFor(pqHexToBytes(val('saml_sp_private_key')), {
-      onKeyAdvanced: function (next) {
-        setVal('saml_sp_private_key', pqBytesToHex(next));
-      }
-    }),
-    keyInfoXml: xmldsig.derEncodedKeyValueXml(
-        pqHexToBytes(val('saml_sp_public_key')))
-  };
+  // A PKCS#8 key with its RFC 9881 / RFC 9909 certificate signs with the
+  // certificate in X509Data (what iya-sts registers as the SP's signing
+  // certificate); hex keeps the DEREncodedKeyValue (pq_xml_keys.js).
+  return pqKeys.signingOptions(spec, val('saml_sp_private_key'),
+                               val('saml_sp_public_key'), xdPqc.signerFor,
+                               function (next) {
+    setVal('saml_sp_private_key', pqBytesToHex(next));
+  });
 }
 
 // How long the Signature parameter would be, so the refusal can say it.

@@ -37,7 +37,9 @@ var xd = require("./xmldsig");
 // and no cryptography — see its own header — so the lattice arrives here.
 // See docs/v0.9.6/xmldsig-pqc.md.
 var xdPqc = require("./xmldsig_pqc");
-var pqc = require("./pqc");
+var wv = require("./wss_verify"); // a verifier for any key family (#639)
+var pqKeys = require("./pq_xml_keys");
+var x509 = require("./x509");
 var hbs = require("./hbs");
 var log = bunyan.createLogger({ name: 'saml_tools',
     level: appconfig.logLevel });
@@ -1041,22 +1043,23 @@ function checkCompliance() {
 // THE POST-QUANTUM HALF OF THIS PANE.
 //
 // The key pair lives in the SAME TWO FIELDS as the RSA one — `sa_private_key`
-// and `sa_public_key` — holding HEX rather than PEM, which is the convention
-// the Digital Signature page's XML pane already uses. A third pair of fields
-// would be a third thing to keep in step with `saveState()`, the download
-// button and the encryption pane that copies the signing key across.
+// and `sa_public_key`. A third pair of fields would be a third thing to keep
+// in step with `saveState()`, the download button and the encryption pane
+// that copies the signing key across.
 //
-// What a reader has to be told, and the status line tells them: there is no
-// certificate. The draft defines no X.509 profile for an ML-DSA or SLH-DSA
-// key, so the public half goes into the Signature as a
-// dsig11:DEREncodedKeyValue instead of an X509Certificate — which is a
-// KeyInfo a strict SAML service provider may well refuse, and that is the
-// point of being able to send one.
+// Since the PQC half of #639 they hold a PKCS#8 PEM and its RFC 9881
+// (ML-DSA) or RFC 9909 (SLH-DSA) certificate — what Generate Keys makes,
+// and what iya-sts signs with — and the Signature carries the certificate
+// in X509Data. The older HEX pair still works and still sends the public
+// half as a dsig11:DEREncodedKeyValue, a KeyInfo a strict SAML service
+// provider may well refuse; being able to send one is the point.
+// pq_xml_keys.js reads both.
 // ---------------------------------------------------------------------------
-// The verifier for a pasted document, or nothing when it is not signed with a
-// post-quantum method. `verifyXmlSignature()` refuses one of those with a
-// sentence naming opts.verifier rather than demanding a certificate that
-// cannot exist, so handing it nothing here still produces a usable message.
+// The verifier for a pasted document's DEREncodedKeyValue (HSS/LMS's only
+// form; wss_verify.signatureOptions() covers the rest), or nothing when it is
+// not signed with a post-quantum method. `verifyXmlSignature()` refuses one
+// of those with a sentence naming opts.verifier, so handing it nothing here
+// still produces a usable message.
 function verificationOptionsFor(xml) {
   log.debug("Entering verificationOptionsFor().");
   // Every Algorithm attribute, checked against the REGISTRY rather than
@@ -1100,17 +1103,6 @@ function pqMethod() {
   return (spec && spec.postQuantum) ? spec : null;
 }
 
-function hexToBytes(hex) {
-  log.debug("Entering hexToBytes().");
-  var clean = String(hex || '').replace(/[^0-9a-fA-F]/g, '');
-  var out = new Uint8Array(clean.length / 2);
-  for (var i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.substr(i * 2, 2), 16);
-  }
-  log.debug("Leaving hexToBytes(). " + out.length + " bytes.");
-  return out;
-}
-
 function bytesToHex(bytes) {
   log.debug("Entering bytesToHex().");
   var out = '';
@@ -1133,20 +1125,21 @@ function signingOptionsFor(spec) {
              certPem: val('sa_public_key') };
   }
   log.debug("Leaving signingOptionsFor(). " + spec.alg + ".");
-  return {
-    signer: xdPqc.signerFor(hexToBytes(val('sa_private_key')), {
-      // HSS/LMS spends a one-time key per signature and this pane RE-SIGNS ON
-      // EVERY EDIT, so the key in the box would be spent many times over in a
-      // single sitting. The advanced key is written straight back, which is
-      // the only thing that keeps the pane honest — signing twice from one
-      // index hands an attacker the material to forge a third message.
-      onKeyAdvanced: function (next) {
-        setVal('sa_private_key', bytesToHex(next));
-        saveState();
-      }
-    }),
-    keyInfoXml: xd.derEncodedKeyValueXml(hexToBytes(val('sa_public_key')))
-  };
+  // A PKCS#8 key and its RFC 9881 / RFC 9909 certificate sign with the
+  // certificate in X509Data, as iya-sts signs; the older hex pair carries a
+  // DEREncodedKeyValue (pq_xml_keys.js, #639).
+  //
+  // HSS/LMS spends a one-time key per signature and this pane RE-SIGNS ON
+  // EVERY EDIT, so the key in the box would be spent many times over in a
+  // single sitting. The advanced key is written straight back, which is the
+  // only thing that keeps the pane honest — signing twice from one index
+  // hands an attacker the material to forge a third message.
+  return pqKeys.signingOptions(spec, val('sa_private_key'),
+                               val('sa_public_key'), xdPqc.signerFor,
+                               function (next) {
+    setVal('sa_private_key', bytesToHex(next));
+    saveState();
+  });
 }
 
 function generateKeys() {
@@ -1156,21 +1149,35 @@ function generateKeys() {
     setStatus('sa_sign_status', 'Generating a ' + spec.label + ' key pair…');
     setTimeout(function () {
       try {
-        var pair = spec.family === 'hsslms'
-          ? hbs.hssKeygen({ levels: [{ lms: 'LMS_SHA256_M32_H5',
-                                       lmots: 'LMOTS_SHA256_N32_W8' }] })
-          : pqc.generateAkpKeyPair(spec.alg);
+        if (spec.family !== 'hsslms') {
+          pqKeys.generateWithCertificate(spec, x509,
+              'CN=' + (val('sa_issuer') || 'saml-assertion-issuer') + ' (' +
+              spec.alg + ')').then(function (g) {
+            setVal('sa_private_key', g.privatePem);
+            setVal('sa_public_key', g.certPem);
+            setStatus('sa_sign_status', 'Generated a ' + spec.label +
+                      ' key pair and a self-signed certificate (RFC 9881 / ' +
+                      'RFC 9909). The Signature carries the certificate in ' +
+                      'X509Data, as iya-sts signs; paste hex instead for a ' +
+                      'dsig11:DEREncodedKeyValue.');
+            saveState();
+          }, function (err) {
+            log.error('generateKeys: ' + err.message);
+            setStatus('sa_sign_status', 'Key generation error: ' +
+                      err.message);
+          });
+          return;
+        }
+        var pair = hbs.hssKeygen({ levels: [{
+          lms: 'LMS_SHA256_M32_H5', lmots: 'LMOTS_SHA256_N32_W8' }] });
         setVal('sa_private_key',
                bytesToHex(pair.priv || pair.privateKey));
         setVal('sa_public_key', bytesToHex(pair.pub || pair.publicKey));
-        setStatus('sa_sign_status', 'Generated a ' + spec.label + ' key ' +
-                  'pair (hex, not PEM). There is NO CERTIFICATE: the draft ' +
-                  'defines no X.509 profile for one, so the Signature will ' +
-                  'carry a dsig11:DEREncodedKeyValue — which a strict ' +
-                  'service provider may refuse, and sending one is the ' +
-                  'point.' + (spec.family === 'hsslms' ? ' IT IS STATEFUL: ' +
-                  'this pane re-signs on every edit and each signature ' +
-                  'rewrites the private key box.' : ''));
+        setStatus('sa_sign_status', 'Generated an HSS/LMS key pair (hex, ' +
+                  'not PEM). The Signature will carry a ' +
+                  'dsig11:DEREncodedKeyValue. IT IS STATEFUL: this pane ' +
+                  're-signs on every edit and each signature rewrites the ' +
+                  'private key box.');
         saveState();
       } catch (e) {
         log.error('generateKeys: ' + e.message);
@@ -1330,12 +1337,16 @@ function verifySignature() {
     // THE METHOD COMES FROM THE DOCUMENT, not from the pane's own menu: this
     // box verifies whatever was pasted into it, which may be somebody else's
     // assertion signed with something this page would not have chosen. So the
-    // verifier is built from what the SignedInfo says, and the public key
-    // comes out of the document's own DEREncodedKeyValue when it has one —
-    // there is no certificate to paste for a post-quantum signature.
-    var r = xd.verifyXmlSignature(xml,
-        Object.assign({ certPem: val('sa_verify_cert') || undefined },
-                      verificationOptionsFor(xml)));
+    // verifier is built from what the SignedInfo says, and the key from the
+    // pasted certificate, else the document's own X509Certificate (an ML-DSA
+    // or SLH-DSA one as iya-sts signs, RFC 9881 / 9909), else its
+    // DEREncodedKeyValue — HSS/LMS's only form, verificationOptionsFor().
+    var pasted = val('sa_verify_cert') || undefined;
+    var how = wv.signatureOptions(xml, pasted);
+    if (!how.verifier) {
+      how = Object.assign({ certPem: pasted }, verificationOptionsFor(xml));
+    }
+    var r = xd.verifyXmlSignature(xml, how);
     if (r.error) {
       setVal('sa_verify_output', 'INVALID: ' + r.error);
       log.debug("Leaving verifySignature().");
@@ -1389,7 +1400,17 @@ function runEncrypt() {
     return false;
   }
   try {
-    var encryptedData = xd.encryptXml(xml, {
+    // An ML-KEM recipient certificate (RFC 9935) is encapsulated to, in
+    // iya-sts's wire form; any other takes the menu's key transport.
+    var kem = pqKeys.kemEncryptionOptions(val('sa_enc_cert'), xdPqc.kemFor);
+    var encryptedData = kem ? xd.encryptXml(xml, {
+      dataAlg: val('sa_enc_data_alg'),
+      keyAlg: kem.keyAlg,
+      kem: kem.kem,
+      kemPublicKey: kem.kemPublicKey,
+      type: val('sa_enc_type'),
+      c14nMode: val('sa_enc_c14n')
+    }) : xd.encryptXml(xml, {
       certPem: val('sa_enc_cert'),
       dataAlg: val('sa_enc_data_alg'),
       keyAlg: val('sa_enc_key_alg'),
@@ -1442,7 +1463,10 @@ function decryptAssertion() {
     return false;
   }
   try {
-    setVal('sa_dec_output', xd.decryptXml(xml, { privateKeyPem: priv }));
+    var kemKey = pqKeys.kemDecryptionOptions(priv, xdPqc.kemFor);
+    setVal('sa_dec_output', xd.decryptXml(xml, kemKey
+      ? { kem: kemKey.kem, kemPrivateKey: kemKey.kemPrivateKey }
+      : { privateKeyPem: priv }));
     setStatus('sa_enc_status', 'Decrypted.');
   } catch (e) {
     log.error('decryptAssertion: ' + e.message);

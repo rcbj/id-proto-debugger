@@ -22,6 +22,8 @@ var bunyan = require("bunyan");
 var xd = require("./xmldsig");
 var wv = require("./wss_verify");
 var keyImport = require("./key_import");
+var pqKeys = require("./pq_xml_keys");
+var xdPqc = require("./xmldsig_pqc");
 var log = bunyan.createLogger({ name: 'wstrust_response',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -570,7 +572,8 @@ function validateTokenSignature() {
   }
   var res;
   try {
-    res = xd.verifyXmlSignature(lastTokenXml);
+    res = xd.verifyXmlSignature(lastTokenXml,
+                                wv.signatureOptions(lastTokenXml));
   } catch (e) {
     setVal('wst_sig_status', 'Validation error: ' + e.message);
     log.debug("Leaving validateTokenSignature().");
@@ -597,8 +600,18 @@ function decryptionKeyPem() {
     throw new Error('Paste the requestor private key (or import a PKCS#12) ' +
                     'to decrypt.');
   }
+  // AN ML-KEM KEY (RFC 9935; PKCS#8, or hex of the expanded key): iya-sts
+  // encrypts to the application's wstrustEncryptionCertificate, which may
+  // hold one, and an ML-KEM EncryptedKey is decapsulated, not unwrapped.
+  var kem = pqKeys.kemDecryptionOptions(text, xdPqc.kemFor);
+  if (kem) {
+    log.debug("Leaving decryptionKeyPem(). " + kem.alg);
+    return { options: { kem: kem.kem, kemPrivateKey: kem.kemPrivateKey },
+             description: kem.alg };
+  }
   var read = keyImport.readPrivateKey(text, pwEl ? pwEl.value : '');
   log.debug("Leaving decryptionKeyPem(). " + read.description);
+  read.options = { privateKeyPem: read.pem };
   return read;
 }
 
@@ -643,7 +656,7 @@ function decryptToken() {
   }
   var result;
   try {
-    result = wv.decryptMessage(lastResponseXml, { privateKeyPem: key.pem });
+    result = wv.decryptMessage(lastResponseXml, key.options);
   } catch (e) {
     log.debug("Caught in decryptToken(): " + e.message);
     setVal('wst_dec_status', 'Decryption failed: ' + e.message);

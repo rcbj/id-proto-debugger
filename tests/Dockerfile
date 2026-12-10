@@ -979,9 +979,14 @@ COPY tests/xmldsig_pqc.js ./
 # The WS-Trust response's message signature and the key readers (#639). Its
 # subjects are copied flat beside it, where their `require("./xmldsig")`
 # finds common/xmldsig.js's flat copy above, and x509.js, key_material.js and
-# pqc_x509.js are already flat for the PKI jobs. None of the three names is a
-# test's.
-COPY client/src/wss_verify.js client/src/key_import.js ./
+# pqc_x509.js are already flat for the PKI jobs. pq_xml_keys.js (the
+# post-quantum XML key readers: ML-DSA and SLH-DSA signing material, ML-KEM
+# recipients and decryption keys) takes xmldsig_pqc.js's signerFor and kemFor
+# as arguments rather than requiring them, because a flat
+# `require("./xmldsig_pqc")` would find the TEST of that name. None of the
+# three names is a test's.
+COPY client/src/wss_verify.js client/src/key_import.js \
+     client/src/pq_xml_keys.js ./
 COPY tests/wstrust_response_security.js ./
 # FrodoKEM against the reference implementation's own Known Answer Tests. The
 # SUBJECT needs no flat copy — client/src/frodokem.js is in the tree `COPY

@@ -1091,24 +1091,24 @@ function signWsSecurity(soapXml, opts) {
     sigVal = forge.util.encode64(rsaSign(opts.privateKeyPem,
         spec.md().algorithm, forge.util.encodeUtf8(siCanon), spec.pad));
   }
-  // A post-quantum signer has no certificate — the draft defines no X.509
-  // profile — so its KeyInfo is the caller's DEREncodedKeyValue. WS-Security's
-  // BinarySecurityToken reference, which a certificate gets below, is the
-  // shape a real STS expects, and there is no equivalent registered for one
-  // of these keys, which is worth knowing before pointing this at Apache CXF:
-  // what goes out is a valid XMLDSIG KeyInfo and not a WS-Security token
-  // reference.
+  // A post-quantum signer WITH a certificate (RFC 9881 for ML-DSA, RFC 9909
+  // for SLH-DSA — iya-sts issues and registers those) is referenced exactly
+  // as an RSA one is: a BinarySecurityToken, or X509Data. Without one its
+  // KeyInfo is the caller's DEREncodedKeyValue, a valid XMLDSIG KeyInfo and
+  // not a WS-Security token reference, which an STS that resolves the
+  // signer through the X.509 Token Profile (iya-sts, Apache CXF) refuses.
   var keyReference = opts.keyReference || 'bst';
+  var pqBare = !!pqSpec && !opts.certPem;
   if (keyReference === 'both') {
     log.debug("Leaving signWsSecurity(). keyReference both is retired.");
     throw new Error('signWsSecurity: keyReference \'both\' is retired. ' +
         'The certificate is a BinarySecurityToken, or pass \'x509data\'.');
   }
-  var byToken = !pqSpec && keyReference === 'bst';
+  var byToken = !pqBare && keyReference === 'bst';
   var tokenId = byToken
     ? 'X509-' + forge.util.bytesToHex(forge.random.getBytesSync(8)) : '';
   var keyInfoXml;
-  if (pqSpec) {
+  if (pqBare) {
     keyInfoXml = '<ds:KeyInfo>' + (opts.keyInfoXml || '') + '</ds:KeyInfo>';
   } else if (byToken) {
     keyInfoXml = '<ds:KeyInfo><wsse:SecurityTokenReference xmlns:wsse="' +
@@ -1449,8 +1449,9 @@ function verifyXmlSignature(xml, opts) {
                    'needs opts.verifier — this module holds the ' +
                    'identifiers and not the lattice. ' +
                    'client/src/xmldsig_pqc.js builds one from pqc.js and ' +
-                   'hbs.js, and the public key is in the ' +
-                   'dsig11:DEREncodedKeyValue rather than in a certificate.' };
+                   'hbs.js for a key in a dsig11:DEREncodedKeyValue, and ' +
+                   'client/src/wss_verify.js signatureOptions() one for ' +
+                   'a key in a certificate.' };
   }
   if (!external && !certPem) {
     log.debug("Leaving verifyXmlSignature().");
@@ -1609,8 +1610,15 @@ function certFingerprint(certPemOrB64) {
 //                  `trusted` false is a document that is intact and was signed
 //                  by a key nobody trusts, which is reported as INVALID with
 //                  that sentence rather than as a broken digest.
-function verifyXmlSignatureTrusted(xml, trustedCerts) {
+// `optionsFor(certPem)` (optional) answers extra verifyXmlSignature() options
+// for one candidate — null for the KeyInfo's own key — which is how a caller
+// supplies the verifier for a key this module does not hold the arithmetic
+// for (an ML-DSA, SLH-DSA, ECDSA or EdDSA certificate).
+function verifyXmlSignatureTrusted(xml, trustedCerts, optionsFor) {
   log.debug("Entering verifyXmlSignatureTrusted().");
+  var extra = typeof optionsFor === 'function' ? optionsFor : function () {
+    return {};
+  };
   var list = (trustedCerts || []).filter(function (c) {
     return c && String(c).trim();
   });
@@ -1619,10 +1627,11 @@ function verifyXmlSignatureTrusted(xml, trustedCerts) {
     return { valid: false, trusted: false, trustedIndex: -1,
              error: 'No trusted certificate was given.' };
   }
-  var embedded = verifyXmlSignature(xml);
+  var embedded = verifyXmlSignature(xml, extra(null));
   var last = null;
   for (var i = 0; i < list.length; i++) {
-    var res = verifyXmlSignature(xml, { certPem: list[i] });
+    var res = verifyXmlSignature(xml, Object.assign({}, extra(list[i]),
+                                                    { certPem: list[i] }));
     if (res.valid) {
       res.trusted = true;
       res.trustedIndex = i;
@@ -2055,6 +2064,44 @@ DIGEST_METHODS['http://www.w3.org/2001/04/xmldsig-more#sha384'] =
   { md: forge.md.sha384, label: 'SHA-384' };
 DIGEST_METHODS['http://www.w3.org/2001/04/xmlenc#sha512'] =
   { md: forge.md.sha512, label: 'SHA-512' };
+
+// SHA-3 (RFC 6931 section 2.1.5), which iya-sts writes a WS-Security
+// Reference with when a realm's signature policy pairs it (#2601). forge has
+// no SHA-3, so crypto_provider.js's digest stands behind forge's md shape:
+// the octets are gathered as a binary string, as forge's update() takes
+// them, and hashed once at digest(). The shim's update() and digest() carry
+// no Entering/Leaving pair: update() is called per canonical chunk, a hot
+// path whose lines would drown the log.
+function sha3Md(name, bytes) {
+  log.debug("Entering sha3Md(). " + name);
+  var md = {
+    create: function () {
+      log.debug("Entering create(). " + name);
+      var data = '';
+      var made = {
+        algorithm: name,
+        digestLength: bytes,
+        update: function (octets) {
+          data += octets;
+          return made;
+        },
+        digest: function () {
+          var raw = provider.digest(name, forge.util.binary.raw.decode(data));
+          return forge.util.createBuffer(forge.util.binary.raw.encode(
+            raw instanceof Uint8Array ? raw : new Uint8Array(raw)));
+        }
+      };
+      log.debug("Leaving create().");
+      return made;
+    }
+  };
+  log.debug("Leaving sha3Md().");
+  return md;
+}
+[['sha3-256', 32], ['sha3-384', 48], ['sha3-512', 64]].forEach(function (r) {
+  DIGEST_METHODS['http://www.w3.org/2007/05/xmldsig-more#' + r[0]] =
+    { md: sha3Md(r[0], r[1]), label: r[0].toUpperCase() };
+});
 
 function digestSpec(uri) {
   log.debug("Entering digestSpec().");
