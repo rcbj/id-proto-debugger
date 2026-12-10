@@ -128,6 +128,43 @@ certificate iya-sts issues permits `digitalSignature` only. For that
 certificate, set `wstrustEncryptionCertificate` to one that permits
 `keyEncipherment` or `keyAgreement`, and decrypt with that private key.
 
+### Post-quantum signatures and encryption
+
+The pages speak iya-sts's post-quantum XML forms, with the identifiers
+of the draft XML Signature and Encryption algorithms:
+
+| What | Identifiers |
+|---|---|
+| Signature | `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44`, `#ml-dsa-65`, `#ml-dsa-87`, and the `#slh-dsa-*` set. ML-DSA-44, 65 and 87 pair with SHA-256, SHA-384 and SHA-512 references. |
+| Reference digest | SHA-256, SHA-384 and SHA-512, and SHA3-256, SHA3-384 and SHA3-512 (`http://www.w3.org/2007/05/xmldsig-more#sha3-*`). |
+| Key encapsulation | `http://www.w3.org/2026/08/xmldsig-more#ml-kem-512`, `#ml-kem-768`, `#ml-kem-1024` |
+| Key derivation | `xenc11:KeyDerivationMethod` `http://www.w3.org/2021/04/xmldsig-more#hkdf`: PRF HMAC-SHA-256 (SHA-384 and SHA-512 are read too), no salt, `Info` the KEM identifier, `|`, and the content cipher's identifier, `KeyLength` the cipher's key in octets |
+| Content cipher | AES-256-GCM (`http://www.w3.org/2009/xmlenc11#aes256-gcm`) |
+
+**Signing.** With an ML-DSA or SLH-DSA **Signature Algorithm**,
+**Generate Keys** makes a PKCS#8 key and a self-signed certificate
+(RFC 9881, RFC 9909). The signature then references the certificate as
+a `BinarySecurityToken`, as an RSA signature does. A private key may
+also be hex of the seed; without a certificate the public key is sent
+as a `dsig11:DEREncodedKeyValue`. A key and certificate that are not
+one pair are refused before anything is signed.
+
+**Verifying.** A post-quantum signature verifies with the certificate
+in `ds:X509Data`, a `BinarySecurityToken`, or a `DEREncodedKeyValue`,
+on this page, the SAML pages and the assertion signature check.
+
+**Encrypting to an ML-KEM recipient.** When **Encryption Certificate**
+holds an ML-KEM key (an RFC 9935 certificate, a `PUBLIC KEY` PEM, or
+hex), the content key is encapsulated to it and derived with HKDF,
+whatever **Key Transport Algorithm** says. RSA key transport cannot
+reach that key.
+
+**Decrypting with an ML-KEM key.** iya-sts cannot encrypt a response to
+an ML-DSA requester's own certificate, because that key only signs. Set
+the application's `wstrustEncryptionCertificate` to an ML-KEM
+certificate, and paste its private key (PKCS#8, or hex of the expanded
+key) in **Decryption Key**. **Decrypt** decapsulates with it.
+
 ## Delegation
 
 **OnBehalfOf** puts a token in `wst:OnBehalfOf`. That is impersonation:

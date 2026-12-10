@@ -292,8 +292,8 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <code>KeyDescriptor use="encryption"</code>.
             <code>GET /sts/cert</code> is the signing certificate.</p>
           <div class="saml-field">
-            <label class="saml-has-copy" title="Recipient certificate that wraps the session key.">Encryption Certificate <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_enc_cert');">Copy</button></label>
-            <textarea class="stored" rows="5" id="wst_enc_cert" name="wst_enc_cert" title="Recipient certificate (PEM or bare base64 DER)."></textarea>
+            <label class="saml-has-copy" title="Recipient certificate that wraps the session key, or an ML-KEM recipient that the content key is encapsulated to.">Encryption Certificate <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_enc_cert');">Copy</button></label>
+            <textarea class="stored" rows="5" id="wst_enc_cert" name="wst_enc_cert" title="Recipient certificate (PEM or bare base64 DER). An ML-KEM recipient (an RFC 9935 certificate, a PUBLIC KEY PEM, or hex) is encapsulated to with HKDF and AES-GCM, whatever the Key Transport menu says."></textarea>
           </div>
           <div class="saml-row">
             <label for="wst_enc_cert_file">Load certificate file</label>

@@ -1096,6 +1096,78 @@ async function evaluateTrust(certB64, opts) {
                'out (see below).' };
 }
 
+// ---------------------------------------------------------------------------
+// THE OPTIONS FOR xmldsig.verifyXmlSignature() ON ANY SIGNED DOCUMENT — an
+// assertion, a SAML Response or AuthnRequest — whatever the key's family.
+// xmldsig.js does the RSA arithmetic itself with forge and needs nothing; for
+// an ML-DSA, SLH-DSA, ECDSA or EdDSA signature it needs `verifier`, and until
+// the PQC half of #639 the pages built one only from a DEREncodedKeyValue,
+// so an assertion iya-sts signs with ML-DSA — its certificate in
+// ds:X509Data, RFC 9881 — could not be checked at all. The key is
+// `certPem` when the caller supplies a certificate (a pasted one, a trusted
+// one), else the first ds:Signature's own X509Certificate, else its
+// DEREncodedKeyValue: the same signature verifyXmlSignature() checks.
+// ---------------------------------------------------------------------------
+function signatureOptions(xml, certPem) {
+  log.debug("Entering signatureOptions().");
+  var base = certPem ? { certPem: certPem } : {};
+  var doc;
+  try {
+    doc = new DOMParser().parseFromString(String(xml || ''),
+                                          'application/xml');
+  } catch (e) {
+    log.debug("Caught in signatureOptions(): " + e.message);
+    log.debug("Leaving signatureOptions(). Unparsed.");
+    return base;
+  }
+  var sig = doc && doc.getElementsByTagNameNS
+    ? doc.getElementsByTagNameNS('*', 'Signature')[0] : null;
+  var si = sig ? firstChildByLocal(sig, 'SignedInfo') : null;
+  var sm = si ? firstChildByLocal(si, 'SignatureMethod') : null;
+  var spec = sm ? xd.SIG_METHODS[sm.getAttribute('Algorithm') || ''] : null;
+  if (!spec || (!spec.postQuantum && spec.family === 'rsa') ||
+      spec.family === 'hmac' || spec.family === 'hsslms') {
+    log.debug("Leaving signatureOptions(). xmldsig.js's own path.");
+    return base;
+  }
+  var key = null;
+  var problem = '';
+  var certB64 = '';
+  if (certPem) {
+    certB64 = String(certPem).replace(/-----[^-]+-----/g, '')
+      .replace(/\s+/g, '');
+  } else {
+    var x = sig.getElementsByTagNameNS('*', 'X509Certificate')[0];
+    certB64 = x ? String(x.textContent || '').replace(/\s+/g, '') : '';
+  }
+  if (certB64) {
+    try {
+      key = provider.importKey(cbytes.b64ToBytes(certB64),
+                               { format: 'certificate-der' });
+    } catch (e) {
+      log.debug("Caught in signatureOptions(): " + e.message);
+      problem = 'The signing certificate could not be read: ' + e.message;
+    }
+  } else {
+    var dek = sig.getElementsByTagNameNS('*', 'DEREncodedKeyValue')[0];
+    if (dek) {
+      var signer = { spkiB64: String(dek.textContent || '')
+        .replace(/\s+/g, '') };
+      key = keyFromDerEncodedKeyValue(sig, signer);
+      problem = key ? '' : signer.error;
+    }
+  }
+  if (!key) {
+    log.debug("Leaving signatureOptions(). No key.");
+    return problem ? Object.assign(base, { verifier: function () {
+      throw new Error(problem);
+    } }) : base;
+  }
+  log.debug("Leaving signatureOptions(). " + (spec.alg || spec.family) +
+            " with a " + key.type + " key.");
+  return Object.assign(base, { verifier: verifierFor(key) });
+}
+
 module.exports = {
   SKEW_SECONDS: SKEW_SECONDS,
   envelopeParts: envelopeParts,
@@ -1104,6 +1176,7 @@ module.exports = {
   verifyResponse: verifyResponse,
   resolveSigner: resolveSigner,
   verifierFor: verifierFor,
+  signatureOptions: signatureOptions,
   describeSigner: describeSigner,
   evaluateTrust: evaluateTrust,
   thumbprintB64: thumbprintB64,
