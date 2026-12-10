@@ -76,6 +76,9 @@ var history = require("./saml_history");
 var bunyan = require("bunyan");
 var xd = require("./xmldsig");
 var sm = require("./saml_message"); // the wire-format reader, shared
+var wv = require("./wss_verify"); // a verifier for any key family (#639)
+var pqKeys = require("./pq_xml_keys");
+var xdPqc = require("./xmldsig_pqc");
 var edge = require("./edge_landing"); // the static landings' hand-off contract
 // The SESSION hand-off to the Shared Signals workflow. It is not the same
 // thing as `edge` above, which is how a POST reaches a static site; this is
@@ -872,14 +875,16 @@ function verifyEnveloped(xml) {
     var how = trustSettings();
     var res;
     if (how.mode === 'keyinfo') {
-      res = xd.verifyXmlSignature(xml);
+      res = xd.verifyXmlSignature(xml, wv.signatureOptions(xml));
     } else if (!how.certs.length) {
       res = { valid: false,
               error: 'no trusted certificate: load the IdP metadata on the ' +
                      'SAML request page, paste the IdP signing ' +
                      'certificate above, or choose KeyInfo.' };
     } else {
-      res = xd.verifyXmlSignatureTrusted(xml, how.certs);
+      res = xd.verifyXmlSignatureTrusted(xml, how.certs, function (pem) {
+        return wv.signatureOptions(xml, pem || undefined);
+      });
     }
     log.debug("Leaving verifyEnveloped().");
     return res;
@@ -1063,7 +1068,13 @@ function decryptAssertion() {
   }
   var plaintext;
   try {
-    plaintext = xd.decryptXml(lastEncryptedXml, { privateKeyPem: key });
+    // An ML-KEM private key (RFC 9935, PKCS#8 or hex) decapsulates, in
+    // iya-sts's wire form, when the SP's metadata named an ML-KEM
+    // encryption certificate; any other key unwraps as before.
+    var kemKey = pqKeys.kemDecryptionOptions(key, xdPqc.kemFor);
+    plaintext = xd.decryptXml(lastEncryptedXml, kemKey
+      ? { kem: kemKey.kem, kemPrivateKey: kemKey.kemPrivateKey }
+      : { privateKeyPem: key });
   } catch (e) {
     setVal('saml_dec_status', 'Decryption failed: ' + e.message);
     log.debug("Leaving decryptAssertion().");

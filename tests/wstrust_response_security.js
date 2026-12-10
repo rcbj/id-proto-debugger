@@ -115,6 +115,18 @@ const pqc = requireSharedModule([
   path.join(__dirname, "pqc.js"),
   path.join(__dirname, "..", "common", "crypto", "pqc.js")
 ], "common/crypto/pqc.js");
+const pqKeys = requireSharedModule([
+  path.join(__dirname, "pq_xml_keys.js"),
+  path.join(__dirname, "..", "client", "src", "pq_xml_keys.js")
+], "client/src/pq_xml_keys.js");
+const x509 = requireSharedModule([
+  path.join(__dirname, "x509.js"),
+  path.join(__dirname, "..", "client", "src", "x509.js")
+], "client/src/x509.js");
+const pqx = requireSharedModule([
+  path.join(__dirname, "pqc_x509.js"),
+  path.join(__dirname, "..", "client", "src", "pqc_x509.js")
+], "client/src/pqc_x509.js");
 const forge = xd.forge;
 const asn1js = require("asn1js");
 
@@ -658,6 +670,245 @@ async function main() {
   check("K2 an expired Timestamp: signature valid, Timestamp EXPIRED",
         k2.valid && k2.timestamp.current === false &&
         /EXPIRED/.test(k2.timestamp.reason), k2.timestamp.reason);
+
+  // --- L: post-quantum keys WITH certificates, as iya-sts holds them ---------
+  // RFC 9881 (ML-DSA) and RFC 9909 (SLH-DSA) certificates: what iya-sts puts
+  // in an assertion's X509Data and registers as a service provider's signing
+  // certificate. Signing with one puts it in the signature; verifying one
+  // needs the verifier wss_verify.signatureOptions() builds from it.
+  const pqAssertion = '<saml:Assertion ' +
+      'xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_pq1" ' +
+      'Version="2.0" IssueInstant="2026-12-10T00:00:00Z">' +
+      '<saml:Issuer>https://sts.example/</saml:Issuer>' +
+      '<saml:Subject><saml:NameID>reader</saml:NameID></saml:Subject>' +
+      '</saml:Assertion>';
+  for (const alg of ["ML-DSA-65", "SLH-DSA-SHA2-128f"]) {
+    try {
+      const spec = xd.SIG_METHODS[xd.XMLDSIG_MORE_2026 + alg.toLowerCase()];
+      const g = await pqKeys.generateWithCertificate(spec, x509,
+                                                     "CN=pq " + alg);
+      check("L1 " + alg + ": a PKCS#8 key and a certificate",
+            /BEGIN PRIVATE KEY/.test(g.privatePem) &&
+            /BEGIN CERTIFICATE/.test(g.certPem));
+      const opts = pqKeys.signingOptions(spec, g.privatePem, g.certPem,
+                                         xdPqc.signerFor);
+      check("L2 " + alg + ": signs with the certificate",
+            !!opts.certPem && !opts.keyInfoXml);
+      const signed = xd.signEnveloped(pqAssertion, Object.assign({
+        sigAlg: spec.uri || xd.XMLDSIG_MORE_2026 + alg.toLowerCase()
+      }, opts));
+      check("L3 " + alg + ": X509Data, no DEREncodedKeyValue",
+            /X509Certificate/.test(signed) &&
+            !/DEREncodedKeyValue/.test(signed));
+      const bare = xd.verifyXmlSignature(signed);
+      check("L4 " + alg + ": xmldsig.js alone cannot verify it", !bare.valid);
+      const v = xd.verifyXmlSignature(signed, wv.signatureOptions(signed));
+      check("L5 " + alg + ": VALID with signatureOptions()", v.valid,
+            v.error || v.signatureError || "");
+      const tampered = signed.replace(">reader<", ">admin<");
+      const vt = xd.verifyXmlSignature(tampered,
+                                       wv.signatureOptions(tampered));
+      check("L6 " + alg + ": tampered is INVALID", !vt.valid);
+      const other = await pqKeys.generateWithCertificate(spec, x509,
+                                                         "CN=other");
+      const vo = xd.verifyXmlSignature(signed,
+          wv.signatureOptions(signed, other.certPem));
+      check("L7 " + alg + ": another certificate does not verify it",
+            !vo.valid);
+      const vtr = xd.verifyXmlSignatureTrusted(signed,
+          [other.certPem, g.certPem], function (pem) {
+            return wv.signatureOptions(signed, pem || undefined);
+          });
+      check("L8 " + alg + ": the trusted list finds the right certificate",
+            vtr.valid && vtr.trusted && vtr.trustedIndex === 1,
+            vtr.error || "");
+      let mismatch = "";
+      try {
+        pqKeys.signingMaterial(g.privatePem, other.certPem, spec);
+      } catch (e) {
+        mismatch = e.message;
+      }
+      check("L9 " + alg + ": a key and someone else's certificate refused",
+            /not one/.test(mismatch), mismatch);
+      const ws = xd.signWsSecurity(plain, Object.assign({
+        sigAlg: xd.XMLDSIG_MORE_2026 + alg.toLowerCase(),
+        signTimestamp: true
+      }, opts));
+      check("L10 " + alg + ": WS-Security carries a BinarySecurityToken",
+            /BinarySecurityToken/.test(ws) &&
+            !/DEREncodedKeyValue/.test(ws));
+      const wsv = wv.verifyMessageSignature(ws, {});
+      check("L11 " + alg + ": the message signature is VALID",
+            wsv.valid && /BinarySecurityToken/.test(wsv.keyReference.detail +
+            " " + wsv.keyReference.kind), (wsv.signatureError || "") + " " +
+            JSON.stringify(wsv.keyReference));
+    } catch (e) {
+      check("L " + alg, false, e.stack);
+    }
+  }
+  try {
+    const spec65 = xd.SIG_METHODS[xd.XMLDSIG_MORE_2026 + "ml-dsa-65"];
+    const pair = pqc.generateAkpKeyPair("ML-DSA-65");
+    const hex = function (b) {
+      return Buffer.from(b).toString("hex");
+    };
+    const hexOpts = pqKeys.signingOptions(spec65, hex(pair.priv),
+                                          hex(pair.pub), xdPqc.signerFor);
+    check("L12 the older hex pair still sends a DEREncodedKeyValue",
+          !hexOpts.certPem && /DEREncodedKeyValue/.test(hexOpts.keyInfoXml));
+    const hexSigned = xd.signEnveloped(pqAssertion, Object.assign({
+      sigAlg: xd.XMLDSIG_MORE_2026 + "ml-dsa-65" }, hexOpts));
+    const hv = xd.verifyXmlSignature(hexSigned,
+                                     wv.signatureOptions(hexSigned));
+    check("L13 ...and verifies through signatureOptions()", hv.valid,
+          hv.error || hv.signatureError || "");
+    let wrong = "";
+    try {
+      pqKeys.signingMaterial(hex(pair.priv), hex(pair.pub),
+          xd.SIG_METHODS[xd.XMLDSIG_MORE_2026 + "ml-dsa-44"]);
+    } catch (e) {
+      wrong = e.message;
+    }
+    check("L14 a key for another parameter set is refused by name",
+          /ML-DSA-44/.test(wrong) || /length|bytes/.test(wrong), wrong);
+  } catch (e) {
+    check("L12 hex", false, e.stack);
+  }
+  const rsaOpts = wv.signatureOptions(sign(plain, pkcs8, leaf.pem));
+  check("L15 an RSA document needs no verifier", !rsaOpts.verifier);
+
+  // --- M: ML-KEM XML Encryption, in iya-sts's wire form ----------------------
+  // iya-sts (#2601, common/crypto.js encryptElement) writes, for an ML-KEM
+  // recipient: EncryptedKey method 2026/08/xmldsig-more#ml-kem-768, HKDF
+  // (2021/04/xmldsig-more#hkdf) with PRF HMAC-SHA-256, no salt, Info
+  // "<kem uri>|<cipher uri>", KeyLength the cipher's key, the recipient as
+  // ds:X509Data of its RFC 9935 certificate, content AES-256-GCM. M2 builds
+  // exactly that by hand with node's crypto — an independent writer — and
+  // the debugger's decryption must open it.
+  try {
+    const caPair = await pqx.generateKeyPair("ML-DSA-65");
+    const caPriv = pqx.privatePem("ML-DSA-65", caPair.priv);
+    const caCert = await x509.selfSignedCertPem({ subject: "CN=kem ca",
+        publicPem: pqx.publicPem("ML-DSA-65", caPair.pub),
+        privatePem: caPriv, signatureAlg: "ml-dsa-65",
+        profile: "issuing-ca" });
+    const kemPair = await pqx.generateKeyPair("ML-KEM-768");
+    const kemCert = (await x509.issueCertificate({
+      subject: "CN=ws-trust recipient",
+      subjectPublicKey: pqx.publicPem("ML-KEM-768", kemPair.pub),
+      issuer: { certificatePem: caCert, privateKeyPem: caPriv,
+                keyAlg: "ml-dsa-65" },
+      issuerPrivateKey: caPriv,
+      signatureAlg: "ml-dsa-65",
+      notBefore: new Date(Date.UTC(2020, 0, 1)),
+      notAfter: new Date(Date.UTC(2035, 0, 1)),
+      extensions: x509.defaultExtensions("key-encipherment")
+    })).pem;
+    const kemKeyPem = pqx.privatePem("ML-KEM-768", kemPair.priv);
+    const rec = pqKeys.readKemRecipient(kemCert);
+    check("M1 an RFC 9935 certificate is an ML-KEM-768 recipient",
+          rec && rec.alg === "ML-KEM-768" && rec.pub.length === 1184);
+    check("M1b an ML-DSA certificate is not one",
+          pqKeys.readKemRecipient(caCert) === null);
+
+    const KEM = xd.XMLDSIG_MORE_2026 + "ml-kem-768";
+    const GCM = "http://www.w3.org/2009/xmlenc11#aes256-gcm";
+    const enc = pqx.KEM_SIZES["ML-KEM-768"].prim.encapsulate(rec.pub);
+    const cek = Buffer.from(crypto.hkdfSync("sha256",
+        Buffer.from(enc.sharedSecret), Buffer.alloc(0),
+        Buffer.from(KEM + "|" + GCM, "utf8"), 32));
+    const iv = crypto.randomBytes(12);
+    const gcm = crypto.createCipheriv("aes-256-gcm", cek, iv);
+    const body = Buffer.concat([gcm.update(Buffer.from(pqAssertion, "utf8")),
+                                gcm.final(), gcm.getAuthTag()]);
+    const certB64 = kemCert.replace(/-----[^-]+-----|\s/g, "");
+    const stsForm = '<xenc:EncryptedData ' +
+      'xmlns:xenc="http://www.w3.org/2001/04/xmlenc#" ' +
+      'Type="http://www.w3.org/2001/04/xmlenc#Element">' +
+      '<xenc:EncryptionMethod Algorithm="' + GCM + '"/>' +
+      '<ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">' +
+      '<xenc:EncryptedKey><xenc:EncryptionMethod Algorithm="' + KEM + '">' +
+      '<xenc11:KeyDerivationMethod ' +
+      'xmlns:xenc11="http://www.w3.org/2009/xmlenc11#" ' +
+      'Algorithm="http://www.w3.org/2021/04/xmldsig-more#hkdf">' +
+      '<dsig-more:HKDFParams ' +
+      'xmlns:dsig-more="http://www.w3.org/2021/04/xmldsig-more#">' +
+      '<dsig-more:PRF Algorithm="http://www.w3.org/2001/04/xmldsig-more#' +
+      'hmac-sha256"/>' +
+      '<dsig-more:Info>' + Buffer.from(KEM + "|" + GCM).toString("base64") +
+      '</dsig-more:Info><dsig-more:KeyLength>32</dsig-more:KeyLength>' +
+      '</dsig-more:HKDFParams></xenc11:KeyDerivationMethod>' +
+      '</xenc:EncryptionMethod><ds:KeyInfo><ds:X509Data><ds:X509Certificate>' +
+      certB64 + '</ds:X509Certificate></ds:X509Data></ds:KeyInfo>' +
+      '<xenc:CipherData><xenc:CipherValue>' +
+      Buffer.from(enc.cipherText).toString("base64") +
+      '</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo>' +
+      '<xenc:CipherData><xenc:CipherValue>' +
+      Buffer.concat([iv, body]).toString("base64") +
+      '</xenc:CipherValue></xenc:CipherData></xenc:EncryptedData>';
+    const dec = pqKeys.kemDecryptionOptions(kemKeyPem, xdPqc.kemFor);
+    check("M2a an ML-KEM PKCS#8 (seed) is a decryption key",
+          dec && dec.alg === "ML-KEM-768" && dec.kemPrivateKey.length === 2400);
+    let opened = "";
+    try {
+      opened = xd.decryptXml(stsForm, { kem: dec.kem,
+                                        kemPrivateKey: dec.kemPrivateKey });
+    } catch (e) {
+      opened = "ERROR " + e.message;
+    }
+    check("M2 iya-sts's form, written independently, opens",
+          /<saml:NameID>reader</.test(opened), opened.slice(0, 200));
+
+    const encOpts = pqKeys.kemEncryptionOptions(kemCert, xdPqc.kemFor);
+    const ours = xd.encryptXml(pqAssertion, {
+      dataAlg: GCM, keyAlg: encOpts.keyAlg, kem: encOpts.kem,
+      kemPublicKey: encOpts.kemPublicKey,
+      type: "http://www.w3.org/2001/04/xmlenc#Element" });
+    check("M3 the debugger encrypts with the same method, HKDF and Info",
+          ours.indexOf('Algorithm="' + KEM + '"') > 0 &&
+          ours.indexOf("2021/04/xmldsig-more#hkdf") > 0 &&
+          ours.indexOf(Buffer.from(KEM + "|" + GCM).toString("base64")) > 0);
+    const back = xd.decryptXml(ours, { kem: dec.kem,
+                                       kemPrivateKey: dec.kemPrivateKey });
+    check("M4 ...and round trips", /<saml:NameID>reader</.test(back));
+    const other = await pqx.generateKeyPair("ML-KEM-768");
+    const wrong = pqKeys.kemDecryptionOptions(
+        pqx.privatePem("ML-KEM-768", other.priv), xdPqc.kemFor);
+    let refused = "";
+    try {
+      xd.decryptXml(stsForm, { kem: wrong.kem,
+                               kemPrivateKey: wrong.kemPrivateKey });
+    } catch (e) {
+      refused = e.message;
+    }
+    check("M5 the wrong ML-KEM key does not open it", refused !== "",
+          refused);
+    check("M6 an RSA key is not an ML-KEM key",
+          pqKeys.kemDecryptionOptions(pkcs8, xdPqc.kemFor) === null);
+  } catch (e) {
+    check("M ML-KEM", false, e.stack);
+  }
+
+  // --- N: SHA-3 Reference digests (RFC 6931 2.1.5), which iya-sts writes --
+  ["sha3-256", "sha3-384", "sha3-512"].forEach(function (h) {
+    try {
+      const uri = "http://www.w3.org/2007/05/xmldsig-more#" + h;
+      const signed = xd.signEnveloped(pqAssertion, { privateKeyPem: pkcs8,
+          certPem: makeCert("sha3 signer", rsa.publicKey, null,
+                            { privateKey: rsa.privateKey }).pem,
+          sigAlg: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+          digestUri: uri, refUri: "#_pq1" });
+      check("N " + h + " is the Reference's DigestMethod",
+            signed.indexOf('DigestMethod Algorithm="' + uri + '"') > 0);
+      const v = xd.verifyXmlSignature(signed);
+      check("N " + h + " verifies", v.valid === true, v.error || "");
+      const tampered = signed.replace(">reader<", ">writer<");
+      const t = xd.verifyXmlSignature(tampered);
+      check("N " + h + " tampered is INVALID", t.valid === false);
+    } catch (e) {
+      check("N " + h, false, e.stack);
+    }
+  });
 
   log.info("wstrust_response_security: " + pass + " passed, " + fail +
            " failed");

@@ -20,6 +20,18 @@ The compose files, the image mirror and iya-sts's companion name the
 1.1.0 release, which replaces 0.9.5's `1.1.0-candidate` pin. Links to
 iya-sts's documentation name its `v1.1.0` pages.
 
+### Post-quantum WS-Trust and SAML, in iya-sts's forms
+
+The WS-Trust and SAML pages sign with ML-DSA and SLH-DSA keys in PKCS#8,
+with a certificate that **Generate Keys** now makes, and verify a
+post-quantum signature whose key is in `ds:X509Data`, a
+`BinarySecurityToken` or a `DEREncodedKeyValue`. A response or assertion
+encrypted to an ML-KEM certificate decrypts with its private key, and an
+ML-KEM recipient certificate is encapsulated to. SHA3-256, SHA3-384 and
+SHA3-512 reference digests verify. The identifiers and the key
+derivation are iya-sts's; see [WS-Trust](wstrust/protocol.md).
+Hex keys still work.
+
 ### Post-quantum algorithms in the VC wallet
 
 The in-browser OpenID4VCI and OpenID4VP wallet can now run every phase

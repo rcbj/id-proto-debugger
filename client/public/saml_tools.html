@@ -487,11 +487,11 @@ function saSetAllPanes(expand) {
       <input type="button" class="saml-btn" value="Download" onclick="return saml_tools.downloadEncryptionKeys();" title="Download the recipient key pair as PEM." />
     </div>
     <div class="saml-field">
-      <label class="saml-has-copy" for="sa_enc_cert" title="Recipient certificate whose public key wraps the random session key. Paste the relying party's certificate (PEM or bare base64 DER), or generate a throwaway pair above.">Encryption Certificate <button type="button" class="saml-copy" onclick="return saml_tools.copyField('sa_enc_cert');" title="Copy the encryption certificate to the clipboard.">Copy</button></label>
+      <label class="saml-has-copy" for="sa_enc_cert" title="Recipient certificate whose public key wraps the random session key. Paste the relying party's certificate (PEM or bare base64 DER), or generate a throwaway pair above. An ML-KEM certificate (RFC 9935) or PUBLIC KEY is encapsulated to, in iya-sts's wire form.">Encryption Certificate <button type="button" class="saml-copy" onclick="return saml_tools.copyField('sa_enc_cert');" title="Copy the encryption certificate to the clipboard.">Copy</button></label>
       <textarea class="stored" rows="5" id="sa_enc_cert" name="sa_enc_cert" title="Recipient certificate used to wrap the session key."></textarea>
     </div>
     <div class="saml-field">
-      <label class="saml-has-copy" for="sa_enc_private_key" title="Recipient private key (PKCS#8 PEM). Only used by the Decrypt box below — a real recipient would hold this.">Recipient Private Key <button type="button" class="saml-copy" onclick="return saml_tools.copyField('sa_enc_private_key');" title="Copy the recipient private key to the clipboard.">Copy</button></label>
+      <label class="saml-has-copy" for="sa_enc_private_key" title="Recipient private key (PKCS#8 PEM; RSA, EC or ML-KEM). Only used by the Decrypt box below — a real recipient would hold this.">Recipient Private Key <button type="button" class="saml-copy" onclick="return saml_tools.copyField('sa_enc_private_key');" title="Copy the recipient private key to the clipboard.">Copy</button></label>
       <textarea class="stored" rows="4" id="sa_enc_private_key" name="sa_enc_private_key" title="PKCS#8 PEM private key matching the encryption certificate."></textarea>
     </div>
     <div class="saml-row">
