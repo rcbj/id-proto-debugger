@@ -3280,7 +3280,7 @@ function rsaKeyFromKeyValue(sig) {
 // signature checkable: the references resolve into that document rather than
 // into the one carrying the Signature.
 //
-// opts: { certPem, publicKeyPem, referencedXml,
+// opts: { certPem, publicKeyPem, referencedXml, selectSignature(doc),
 //         verifier(octets, signatureBytes, spec, sigAlgUri) -> bool }
 function verifyXml(xml, opts) {
   log.debug("Entering verifyXml().");
@@ -3301,8 +3301,14 @@ function verifyXml(xml, opts) {
       return { valid: false, error: e.message };
     }
   }
-  var sig = doc.documentElement.localName === 'Signature'
-    ? doc.documentElement : firstByLocal(doc, 'Signature');
+  // `opts.selectSignature(doc)` names WHICH Signature (#639): a SOAP
+  // response carries the message's in wsse:Security and the issued
+  // assertion's inside the Body, and "the first in document order" is the
+  // right answer only until somebody puts an assertion in a header.
+  var sig = typeof o.selectSignature === 'function'
+    ? o.selectSignature(doc)
+    : (doc.documentElement.localName === 'Signature'
+      ? doc.documentElement : firstByLocal(doc, 'Signature'));
   if (!sig) {
     log.debug("Leaving verifyXml(). No signature.");
     return { valid: false, error: 'No <ds:Signature> element found.' };
@@ -3341,9 +3347,18 @@ function verifyXml(xml, opts) {
       cert = forge.pki.certificateFromPem(certPem);
       publicKey = cert.publicKey;
     } catch (e) {
-      log.debug("Leaving verifyXml(). Bad certificate.");
-      return { valid: false,
-               error: 'Could not parse the signing certificate: ' + e.message };
+      // forge reads RSA certificates only. A caller with its own verifier
+      // (an ECDSA, EdDSA or ML-DSA certificate, #639) needs nothing from
+      // forge, so only a caller without one is stopped here.
+      if (!o.verifier) {
+        log.debug("Leaving verifyXml(). Bad certificate.");
+        return { valid: false,
+                 error: 'Could not parse the signing certificate: ' +
+                     e.message };
+      }
+      log.debug("Caught in verifyXml(): certificate left to the verifier: " +
+                e.message);
+      cert = null;
     }
   } else if (o.publicKeyPem) {
     try {
