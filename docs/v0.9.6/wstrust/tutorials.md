@@ -132,8 +132,16 @@ On iya-sts in product mode that certificate has to be one the service
 already holds for this account, or a leaf its message-signing CA
 issued. **Generate Keys** produces a key the service has never seen,
 and the call is refused. Issue a message-signing certificate for the
-account and paste the PKCS#8 private key and the certificate into the
-signing fields. The steps are in
+account and put its private key and certificate into the signing
+fields: paste them, load the files with **Load key file** and **Load
+certificate file**, or choose the PKCS#12 file the service gave you
+under **Import PKCS#12**, type its password, and press **Import**. The
+private key may be PKCS#8, PKCS#1 (`RSA PRIVATE KEY`), an encrypted
+PKCS#8 or OpenSSL-encrypted key (type its password in **Key
+Password**), or bare base64 DER. A PKCS#12 fills **Private Key** with
+the key and **Certificate** with its certificate followed by the chain
+in the file. Nothing leaves the browser, and neither password is
+stored. The steps are in
 [setup-iya-sts.md](setup-iya-sts.md#a-signed-request). Do not send a
 UsernameToken beside the signature unless it names that same account.
 
@@ -194,6 +202,46 @@ may be the recipient.
 Set `wstrustEncryptResponse` back to `false` before the next call.
 The STS URL does not change. The field is stored, and the next Issue
 to this AppliesTo stays encrypted until the switch is off.
+
+## Verify the response's message signature
+
+iya-sts signs a response when the relying party sets
+`wstrustSignResponse` to `true`. With `wstrustEncryptResponse` on as
+well, the default order is sign, then encrypt: the response carries a
+Timestamp, the signing certificate as a `BinarySecurityToken`, and a
+`ds:Signature` over the Timestamp and the Body, and the Body is
+encrypted after it was signed. Send a signed Issue as in the
+[encrypted walk](#an-encrypted-issued-token).
+
+1. On the response page, **Message Signature (WS-Security)** has
+   already tried the message as received. The status says the
+   signature does not hold yet, because the Body digest is over the
+   plaintext.
+2. Press **Decrypt**. The **Decrypted Response** tab appears on the
+   Exchange pane, **Token XML** becomes the assertion alone, and the
+   message signature is verified again. The status reads
+   `Message signature VALID (sign-then-encrypt), signer UNTRUSTED.`
+   The table lists each reference (`#iya-ts`, the Timestamp, and the
+   Body's id) with its digest, the algorithms, the signer certificate,
+   and the Timestamp.
+3. Decide how the signer is trusted. Either tick **Trust this
+   certificate**, which trusts this certificate by its fingerprint, or
+   choose **A CA trust chain I supply** and paste the CA certificates
+   that issued it. For iya-sts that is the realm's XML Signing CA, its
+   Intermediate CA and the Root CA, each served at
+   `/pki/ca/<scope>/<ca>.cer` (see
+   [setup-iya-sts.md](setup-iya-sts.md#the-ca-chain-of-the-response-signer)).
+   The status becomes `signer TRUSTED`, and the table shows each link
+   of the path.
+4. **Validate Signature** under **Issued Token** checks the
+   assertion's own signature, which is a separate signature by the
+   same STS.
+
+With `wstrustResponseProtectionOrder` set to `encrypt-then-sign`, the
+signature holds over the response as received, before **Decrypt**, and
+the result says `encrypt-then-sign`. With `wstrustEncryptSignature` on,
+the signature itself is encrypted; the page says so until you press
+**Decrypt**.
 
 ## OnBehalfOf and ActAs
 

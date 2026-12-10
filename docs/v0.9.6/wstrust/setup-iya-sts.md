@@ -68,8 +68,11 @@ A key from **Generate Keys** is not one of those until you register
 it. The signed tutorial does not use that button in product mode. It
 uses a certificate iya-sts issued for `guide-wstrust` (the admin
 console's issue-signing-certificate action, or
-`POST /admin-api/users/issue-signing-certificate`) and pastes the
-PKCS#8 key and the certificate into the signing fields.
+`POST /admin-api/users/issue-signing-certificate`) and puts the key
+and the certificate into the signing fields. When iya-sts hands it
+over as a PKCS#12 file, choose that file under **Import PKCS#12**, type
+the file's password and press **Import**: the key, the certificate and
+the issuing chain are filled in, in the browser.
 
 A UsernameToken sent beside a signature has to name that same entry.
 The signed tutorial sends no UsernameToken.
@@ -105,6 +108,27 @@ that key is the one the service encrypted to.
 Leave the STS URL as `https://localhost:8081/sts`. Turn
 `wstrustEncryptResponse` back to `false` before the next Issue, or
 that call is encrypted too.
+
+## The CA chain of the response signer
+
+With `wstrustSignResponse` on, iya-sts signs each answer with the
+realm's XML signing key, the certificate at `GET /sts/cert`. To trust
+that signer through **A CA trust chain I supply** on the response page,
+give the page the CAs above it. `GET /pki/revocation` lists every
+certificate authority of the service, each with a `caIssuers` URL; the
+same paths answer on the main port:
+
+```
+GET /pki/ca/default/xml.cer            the realm's XML Signing CA
+GET /pki/ca/default/intermediate.cer   the realm's Intermediate CA
+GET /pki/ca/service/root.cer           the Root CA
+```
+
+For another realm, take its scope from `GET /pki/revocation`.
+The files are DER; **Load .pem / .crt / .cer** reads them as they are,
+several at once. Any one of them is enough as an anchor, since every
+certificate in the chain is trusted. The Root alone is not, because
+the page does not fetch the missing intermediates.
 
 ## An encrypted request
 

@@ -20,6 +20,8 @@ var appconfig = require(process.env.CONFIG_FILE);
 var history = require("./wstrust_history");
 var bunyan = require("bunyan");
 var xd = require("./xmldsig");
+var wv = require("./wss_verify");
+var keyImport = require("./key_import");
 var log = bunyan.createLogger({ name: 'wstrust_response',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -39,6 +41,30 @@ var lastTokenXml = '';
 // EncryptedAssertion, or a message/wrapper-level EncryptedData), serialized —
 // used by the decrypt option.
 var lastEncryptedXml = '';
+
+// The response as it arrived and, after Decrypt, the same response with every
+// EncryptedData that opened replaced by its plaintext (#639). The message
+// signature is verified over both; which one holds is the protection order.
+// Per page load, so two tabs never share them.
+var lastResponseXml = '';
+var lastDecryptedXml = '';
+
+// The browser storage keys the message-signature trust settings are kept
+// under (#639). The trusted certificate is kept as its SHA-256 fingerprint,
+// never as "trust whatever the response carries": ticking the box trusts
+// THAT certificate, and a response signed by another is untrusted again.
+var TRUST_MODE_KEY = 'wstrust_resp_trust_mode';
+var TRUSTED_CERT_KEY = 'wstrust_resp_trusted_cert_sha256';
+var CA_BUNDLE_KEY = 'wstrust_resp_ca_bundle';
+
+// The signer certificate of the last message-signature reading, bare base64,
+// and its SHA-256 — what "Trust this certificate" refers to.
+var msgSignerB64 = '';
+var msgSignerSha256 = '';
+
+// A counter so an older asynchronous verification that finishes after a
+// newer one cannot overwrite its result.
+var verifyGeneration = 0;
 
 function el(id) {
   log.debug("Entering el().");
@@ -382,6 +408,8 @@ function decryptionInput(encEl, responseXml) {
 function render(requestXml, responseXml, meta) {
   log.debug("Entering render().");
   meta = meta || {};
+  lastResponseXml = responseXml || '';
+  lastDecryptedXml = '';
   setVal('wst_request_xml', formatXml(requestXml));
   setVal('wst_response_xml', formatXml(responseXml));
 
@@ -431,6 +459,7 @@ function render(requestXml, responseXml, meta) {
 
   setStatus((meta.operation || 'WS-Trust') + ' response loaded (HTTP ' +
             (meta.httpStatus == null ? '?' : meta.httpStatus) + ').');
+  verifyMessage();
   log.debug("Leaving render().");
 }
 
@@ -555,45 +584,440 @@ function validateTokenSignature() {
   return false;
 }
 
-// Decrypt an <xenc:EncryptedData> (an encrypted issued token /
-// EncryptedAssertion, or a message-level EncryptedData) with the requestor
-// private key, then show + re-render the plaintext token. Reuses xmldsig.js
-// decryptXml.
+// The private key in the Decryption Key field, in whatever form it was
+// pasted (PKCS#8, PKCS#1, SEC1, encrypted with the password field, bare
+// base64 DER), as an unencrypted PKCS#8 PEM for xmldsig.js (#639).
+function decryptionKeyPem() {
+  log.debug("Entering decryptionKeyPem().");
+  var keyEl = el('wst_dec_key');
+  var pwEl = el('wst_dec_key_password');
+  var text = keyEl ? keyEl.value : '';
+  if (!text.trim()) {
+    log.debug("Leaving decryptionKeyPem(). Empty.");
+    throw new Error('Paste the requestor private key (or import a PKCS#12) ' +
+                    'to decrypt.');
+  }
+  var read = keyImport.readPrivateKey(text, pwEl ? pwEl.value : '');
+  log.debug("Leaving decryptionKeyPem(). " + read.description);
+  return read;
+}
+
+// The token after decryption: what <wst:RequestedSecurityToken> holds in the
+// decrypted message. An EncryptedAssertion that opened holds its Assertion,
+// and the Assertion is the token.
+function tokenOf(doc) {
+  log.debug("Entering tokenOf().");
+  var token = extractToken(doc);
+  if (token && token.localName === 'EncryptedAssertion') {
+    var inner = tags(token, 'Assertion')[0];
+    if (inner) {
+      token = inner;
+    }
+  }
+  log.debug("Leaving tokenOf().");
+  return token;
+}
+
+// Decrypt every EncryptedData in the response with the requestor private
+// key (#639): the Body's, an encrypted header's (an encrypted signature
+// included), an EncryptedAssertion's. The decrypted message is shown on the
+// Exchange pane's Decrypted Response tab; Token XML and Token Details show
+// the ISSUED TOKEN only, as serialized in the decrypted message, so Validate
+// Signature checks the assertion's own signature over its original bytes;
+// and the message signature is verified again over the decrypted message.
 function decryptToken() {
   log.debug("Entering decryptToken().");
-  if (!lastEncryptedXml) {
+  if (!lastResponseXml || lastResponseXml.indexOf('EncryptedData') < 0) {
     setVal('wst_dec_status', 'No <xenc:EncryptedData> found in this response.');
-    log.debug("Leaving decryptToken().");
+    log.debug("Leaving decryptToken(). Nothing encrypted.");
     return false;
   }
-  var keyEl = el('wst_dec_key');
-  var key = keyEl ? keyEl.value : '';
-  if (!key.trim()) {
-    setVal('wst_dec_status', 'Paste the requestor private key to decrypt.');
-    log.debug("Leaving decryptToken().");
-    return false;
-  }
-  var plaintext;
+  var key;
   try {
-    plaintext = xd.decryptXml(lastEncryptedXml, { privateKeyPem: key });
+    key = decryptionKeyPem();
   } catch (e) {
+    log.debug("Caught in decryptToken(): " + e.message);
+    setVal('wst_dec_status', e.message);
+    log.debug("Leaving decryptToken(). No key.");
+    return false;
+  }
+  var result;
+  try {
+    result = wv.decryptMessage(lastResponseXml, { privateKeyPem: key.pem });
+  } catch (e) {
+    log.debug("Caught in decryptToken(): " + e.message);
     setVal('wst_dec_status', 'Decryption failed: ' + e.message);
-    log.debug("Leaving decryptToken().");
+    log.debug("Leaving decryptToken(). Failed.");
     return false;
   }
-  lastTokenXml = plaintext;
-  setVal('wst_token_xml', formatXml(plaintext));
-  try {
-    var d = new DOMParser().parseFromString(plaintext, 'application/xml');
-    if (!d.getElementsByTagName('parsererror').length &&
-        d.documentElement) buildTokenDetails(d.documentElement);
-  } catch (e) {
-    log.error('decrypt render: ' + e.message);
+  if (!result.opened.length) {
+    setVal('wst_dec_status', 'Decryption failed: ' +
+           (result.errors.join(' ') || 'nothing opened.'));
+    log.debug("Leaving decryptToken(). Nothing opened.");
+    return false;
   }
-  setVal('wst_dec_status', 'Decrypted. Token shown in the Token XML tab; use ' +
-         'Validate Signature to verify it.');
+  lastDecryptedXml = result.xml;
+  setVal('wst_response_dec_xml', formatXml(lastDecryptedXml));
+  var decTab = el('tab_resp_dec_btn');
+  if (decTab) {
+    decTab.style.display = '';
+  }
+  var doc = new DOMParser().parseFromString(lastDecryptedXml,
+                                            'application/xml');
+  var token = tokenOf(doc);
+  if (token) {
+    lastTokenXml = serialize(token);
+    setVal('wst_token_xml', formatXml(lastTokenXml));
+    buildTokenDetails(token);
+  } else {
+    lastTokenXml = '';
+    setVal('wst_token_xml', '(the decrypted response has no ' +
+           '<wst:RequestedSecurityToken> — see the Decrypted Response tab.)');
+    el('wst_token_details').innerHTML = '<em>No token.</em>';
+  }
+  var where = result.opened.map(function (o) {
+    return (o.id ? '#' + o.id : 'EncryptedData') + ' (' + o.where + ', ' +
+        (o.element || o.type) + ')';
+  }).join(', ');
+  setVal('wst_dec_status', 'Decrypted ' + result.opened.length + ': ' +
+         where + ' with the ' + key.description + ' key.' +
+         (result.errors.length ? ' Not opened: ' + result.errors.join(' ')
+                               : '') +
+         (token ? ' Token XML now shows the issued token only.' : ''));
+  verifyMessage();
   log.debug("Leaving decryptToken().");
   return false;
+}
+
+// Import a PKCS#12 into the Decryption Key field, in the browser.
+function importDecryptionP12() {
+  log.debug("Entering importDecryptionP12().");
+  var input = el('wst_dec_p12');
+  var file = input && input.files && input.files[0];
+  if (!file) {
+    setVal('wst_dec_status', 'Choose a .p12 / .pfx file first.');
+    log.debug("Leaving importDecryptionP12(). No file.");
+    return false;
+  }
+  var reader = new FileReader();
+  reader.onload = function () {
+    try {
+      var p12 = keyImport.readPkcs12(new Uint8Array(reader.result),
+                                     (el('wst_dec_p12_password') || {}).value);
+      setVal('wst_dec_key', p12.privateKeyPem);
+      setVal('wst_dec_key_password', '');
+      setVal('wst_dec_status', 'Imported the ' + p12.description + ' key' +
+             (p12.friendlyName ? ' "' + p12.friendlyName + '"' : '') +
+             ' from ' + file.name + '.' +
+             (p12.notes.length ? ' ' + p12.notes.join(' ') : ''));
+    } catch (e) {
+      log.debug("Caught in importDecryptionP12(): " + e.message);
+      setVal('wst_dec_status', 'PKCS#12 import failed: ' + e.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+  log.debug("Leaving importDecryptionP12().");
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// The WS-Security message signature, and trust in its signer (#639)
+// ---------------------------------------------------------------------------
+
+function storageGet(key) {
+  log.debug("Entering storageGet(). " + key);
+  try {
+    var v = window.localStorage ? localStorage.getItem(key) : null;
+    log.debug("Leaving storageGet().");
+    return v;
+  } catch (e) {
+    log.debug("Caught in storageGet(): " + e.message);
+    return null;
+  }
+}
+
+function storageSet(key, value) {
+  log.debug("Entering storageSet(). " + key);
+  try {
+    if (window.localStorage) {
+      if (value === null || value === '') {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, value);
+      }
+    }
+  } catch (e) {
+    log.debug("Caught in storageSet(): " + e.message);
+  }
+  log.debug("Leaving storageSet().");
+}
+
+function caPemsFromField() {
+  log.debug("Entering caPemsFromField().");
+  var text = (el('wst_ca_bundle') || {}).value || '';
+  var pems = text.trim() ? keyImport.readCertificates(text) : [];
+  log.debug("Leaving caPemsFromField(). " + pems.length);
+  return pems;
+}
+
+// Show the controls of the chosen trust mode, and keep the settings.
+function showTrustMode() {
+  log.debug("Entering showTrustMode().");
+  var mode = (el('wst_trust_mode') || {}).value || 'response';
+  var r = el('wst_trust_response_row');
+  var c = el('wst_trust_ca_row');
+  if (r) {
+    r.style.display = mode === 'ca' ? 'none' : '';
+  }
+  if (c) {
+    c.style.display = mode === 'ca' ? '' : 'none';
+  }
+  log.debug("Leaving showTrustMode().");
+}
+
+// A trust control changed: keep it, and verify again.
+function trustSettingsChanged() {
+  log.debug("Entering trustSettingsChanged().");
+  showTrustMode();
+  storageSet(TRUST_MODE_KEY, (el('wst_trust_mode') || {}).value || '');
+  storageSet(CA_BUNDLE_KEY, (el('wst_ca_bundle') || {}).value || '');
+  var box = el('wst_trust_response_cert');
+  if (box && msgSignerSha256) {
+    if (box.checked) {
+      storageSet(TRUSTED_CERT_KEY, msgSignerSha256);
+    } else if (storageGet(TRUSTED_CERT_KEY) === msgSignerSha256) {
+      storageSet(TRUSTED_CERT_KEY, '');
+    }
+  }
+  verifyMessage();
+  log.debug("Leaving trustSettingsChanged().");
+  return true;
+}
+
+// Read CA certificate files (PEM, PEM bundle or DER) into the bundle field,
+// appended to what is there.
+function loadCaFiles(input) {
+  log.debug("Entering loadCaFiles().");
+  var files = input && input.files ? Array.prototype.slice.call(input.files)
+    : [];
+  var area = el('wst_ca_bundle');
+  files.forEach(function (file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var pems = keyImport.readCertificates(new Uint8Array(reader.result));
+        if (!pems.length) {
+          setVal('wst_msg_sig_status', file.name + ' holds no certificate.');
+          return;
+        }
+        area.value = (area.value.trim() ? area.value.trim() + '\n' : '') +
+            pems.join('');
+        trustSettingsChanged();
+      } catch (e) {
+        log.debug("Caught in loadCaFiles(): " + e.message);
+        setVal('wst_msg_sig_status', file.name + ': ' + e.message);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+  log.debug("Leaving loadCaFiles().");
+  return false;
+}
+
+function verdictSpan(ok, yes, no) {
+  log.debug("Entering verdictSpan().");
+  log.debug("Leaving verdictSpan().");
+  return '<strong style="color:' + (ok ? '#2e7d32' : '#b00') + ';">' +
+      esc(ok ? yes : no) + '</strong>';
+}
+
+// The result table: the verdict, each reference, the algorithms, the signer
+// certificate, the Timestamp and the trust verdict.
+function formatMessageResult(outcome, signer, trust) {
+  log.debug("Entering formatMessageResult().");
+  var r = outcome.chosen;
+  var html = '<table class="saml-table">';
+  if (!r.present) {
+    html += row('Message signature', '<strong style="color:#b00;">' +
+                'NOT VERIFIED</strong>');
+    html += row('Why', esc(outcome.note || r.error || ''));
+    if (r.timestamp) {
+      html += row('Timestamp', esc(r.timestamp.created + ' → ' +
+                  r.timestamp.expires + ' (' + r.timestamp.reason + ')'));
+    }
+    html += '</table>';
+    log.debug("Leaving formatMessageResult(). Not present.");
+    return html;
+  }
+  html += row('Signature', verdictSpan(r.valid, 'VALID', 'INVALID'));
+  html += row('Trust', verdictSpan(trust && trust.trusted,
+              'TRUSTED', 'UNTRUSTED') + ' — ' + esc(trust
+                ? trust.reason.replace(/^(UN)?TRUSTED[A-Z ]*:\s*/, '')
+                : ''));
+  if (outcome.order) {
+    html += row('Protection order', esc(outcome.order) + ' — ' +
+                esc(outcome.note));
+  } else if (outcome.note) {
+    html += row('Note', esc(outcome.note));
+  }
+  html += row('SignatureValue', r.signatureValid ? 'verified'
+    : 'FAILED' + (r.signatureError ? ': ' + esc(r.signatureError) : ''));
+  (r.references || []).forEach(function (ref) {
+    html += row('Reference ' + ref.uri, verdictSpan(ref.ok,
+                'digest valid', 'DIGEST INVALID') + ' — ' + esc(ref.target) +
+                (ref.reason && !ref.ok ? ' (' + esc(ref.reason) + ')' : '') +
+                '<br><small>' + esc(ref.digestMethod) + '</small>');
+  });
+  html += row('Signature Method', esc(r.signatureMethod || ''));
+  html += row('Canonicalization', esc(r.canonicalization || ''));
+  html += row('Key reference', esc((r.keyReference || {}).detail ||
+              (r.keyReference || {}).kind || ''));
+  if (signer) {
+    html += row('Signer subject', esc(signer.subject) +
+                ' <a href="#" onclick="return wstrust_response.' +
+                'viewMessageSignerCert();">View certificate</a>');
+    html += row('Signer issuer', esc(signer.issuer));
+    html += row('Signer validity', esc(signer.notBefore + ' → ' +
+                signer.notAfter) + ' — ' + verdictSpan(signer.current,
+                signer.validity, signer.validity));
+    html += row('Signer key', esc(signer.publicKey || ''));
+    html += row('Signer SHA-256', '<small>' + esc(signer.sha256 || '') +
+                '</small>');
+  }
+  if (r.timestamp) {
+    html += row('Timestamp', esc('Created ' + r.timestamp.created +
+                ', Expires ' + r.timestamp.expires) + ' — ' +
+                verdictSpan(r.timestamp.current, r.timestamp.reason,
+                            r.timestamp.reason) +
+                (r.timestampSigned ? ' (signed)' : ' (NOT signed)'));
+  } else {
+    html += row('Timestamp', 'none in the security header');
+  }
+  if (!r.bodyReferenced) {
+    html += row('Body', '<strong style="color:#b00;">NOT SIGNED</strong> — ' +
+                'no reference names the envelope\'s Body.');
+  }
+  (r.warnings || []).forEach(function (w) {
+    html += row('Warning', esc(w));
+  });
+  (trust && trust.lines || []).forEach(function (line, i) {
+    html += row(i ? '' : 'Trust path', esc(line));
+  });
+  html += '</table>';
+  log.debug("Leaving formatMessageResult().");
+  return html;
+}
+
+// Verify the message signature over the response as it arrived and, after
+// Decrypt, over the decrypted response; then decide trust in the signer.
+function verifyMessage() {
+  log.debug("Entering verifyMessage().");
+  var generation = ++verifyGeneration;
+  var details = el('wst_msg_sig_details');
+  if (!lastResponseXml) {
+    setVal('wst_msg_sig_status', 'No response to verify.');
+    log.debug("Leaving verifyMessage(). No response.");
+    return false;
+  }
+  var caPems = [];
+  var mode = (el('wst_trust_mode') || {}).value || 'response';
+  try {
+    caPems = caPemsFromField();
+  } catch (e) {
+    log.debug("Caught in verifyMessage(): " + e.message);
+    setVal('wst_msg_sig_status', 'The CA trust chain could not be read: ' +
+           e.message);
+  }
+  var candidates = caPems.map(function (pem) {
+    return pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  });
+  var outcome;
+  try {
+    outcome = wv.verifyResponse(lastResponseXml, lastDecryptedXml,
+                                { candidates: candidates });
+  } catch (e) {
+    log.debug("Caught in verifyMessage(): " + e.message);
+    setVal('wst_msg_sig_status', 'Verification error: ' + e.message);
+    log.debug("Leaving verifyMessage(). Error.");
+    return false;
+  }
+  var r = outcome.chosen;
+  msgSignerB64 = r.signerCertB64 || '';
+  msgSignerSha256 = msgSignerB64 ? wv.certSha256(msgSignerB64) : '';
+  var box = el('wst_trust_response_cert');
+  var pinned = storageGet(TRUSTED_CERT_KEY) || '';
+  if (box) {
+    box.checked = !!msgSignerSha256 && pinned === msgSignerSha256;
+    box.disabled = !msgSignerSha256;
+  }
+  var fp = el('wst_trust_response_fp');
+  if (fp) {
+    fp.textContent = msgSignerSha256
+      ? '(SHA-256 ' + msgSignerSha256.substring(0, 23) + '…)' : '';
+  }
+  var signerP = msgSignerB64 ? wv.describeSigner(msgSignerB64)
+    : Promise.resolve(null);
+  var trustP = wv.evaluateTrust(msgSignerB64, {
+    mode: mode, trustResponseCert: !!(box && box.checked), caPems: caPems
+  });
+  Promise.all([signerP, trustP]).then(function (both) {
+    if (generation !== verifyGeneration) {
+      return;
+    }
+    var trust = both[1];
+    if (details) {
+      details.innerHTML = formatMessageResult(outcome, both[0], trust);
+    }
+    // An encrypted response not yet decrypted is not a failure yet: a
+    // sign-then-encrypt signature cannot hold until the plaintext is back.
+    var pending = !r.valid && !lastDecryptedXml &&
+        lastResponseXml.indexOf('EncryptedData') >= 0;
+    setVal('wst_msg_sig_status', !r.present
+      ? 'Message signature not verified: ' + (outcome.note || r.error)
+      : pending
+        ? 'Message signature does not hold over the message as received; ' +
+          'the response is encrypted — Decrypt below to verify it over the ' +
+          'decrypted message (sign-then-encrypt).'
+        : 'Message signature ' + (r.valid ? 'VALID' : 'INVALID') +
+          (outcome.order ? ' (' + outcome.order + ')' : '') + ', signer ' +
+          (trust.trusted ? 'TRUSTED' : 'UNTRUSTED') + '.');
+  }, function (err) {
+    log.debug("Caught in verifyMessage(): " + ((err && err.message) || err));
+    if (generation === verifyGeneration) {
+      setVal('wst_msg_sig_status', 'Could not read the signer certificate: ' +
+             ((err && err.message) || err));
+    }
+  });
+  log.debug("Leaving verifyMessage().");
+  return false;
+}
+
+// Open the certificate-details page for the message signer's certificate.
+function viewMessageSignerCert() {
+  log.debug("Entering viewMessageSignerCert().");
+  if (!msgSignerB64) {
+    log.debug("Leaving viewMessageSignerCert(). None.");
+    return false;
+  }
+  storageSet('saml_cert_view', msgSignerB64);
+  window.open('/saml_cert.html?from=wstrust_response.html', '_blank');
+  log.debug("Leaving viewMessageSignerCert().");
+  return false;
+}
+
+// The trust settings as they were left.
+function restoreTrustSettings() {
+  log.debug("Entering restoreTrustSettings().");
+  var mode = storageGet(TRUST_MODE_KEY);
+  if (mode && el('wst_trust_mode')) {
+    el('wst_trust_mode').value = mode === 'ca' ? 'ca' : 'response';
+  }
+  var bundle = storageGet(CA_BUNDLE_KEY);
+  if (bundle && el('wst_ca_bundle')) {
+    el('wst_ca_bundle').value = bundle;
+  }
+  showTrustMode();
+  log.debug("Leaving restoreTrustSettings().");
 }
 
 
@@ -683,6 +1107,7 @@ function clearOperationHistory() {
 window.onload = function () {
   log.debug("Entering onload().");
   renderOperationHistory();
+  restoreTrustSettings();
   // Prefill the decryption key from the requestor private key stored by the
   // WS-Trust Test Tools page (the STS encrypts to the requestor's certificate).
   try {
@@ -752,5 +1177,10 @@ module.exports = {
   clearOperationHistory,
   viewSignerCert,
   validateTokenSignature,
-  decryptToken
+  decryptToken,
+  importDecryptionP12,
+  verifyMessage,
+  trustSettingsChanged,
+  loadCaFiles,
+  viewMessageSignerCert
 };

@@ -34,6 +34,7 @@
   <div class="saml-tab">
     <button id="tab_req_btn" class="tablinks active" onclick="return wstrust_response.showTab(event, 'tab_req');">Request (RST)</button>
     <button id="tab_resp_btn" class="tablinks" onclick="return wstrust_response.showTab(event, 'tab_resp');">Response (RSTR)</button>
+    <button id="tab_resp_dec_btn" class="tablinks" style="display:none;" onclick="return wstrust_response.showTab(event, 'tab_resp_dec');">Decrypted Response</button>
     <button id="tab_fields_btn" class="tablinks" onclick="return wstrust_response.showTab(event, 'tab_fields');">Fields</button>
   </div>
   <div id="tab_req" class="saml-tabcontent" style="display:block;">
@@ -48,9 +49,45 @@
       <textarea rows="16" id="wst_response_xml" name="wst_response_xml" readonly></textarea>
     </div>
   </div>
+  <div id="tab_resp_dec" class="saml-tabcontent">
+    <p class="saml-note">The response with every <code>xenc:EncryptedData</code> that opened replaced by its plaintext, where it stood. This is the message a sign-then-encrypt signature is verified over.</p>
+    <div class="saml-field">
+      <label class="saml-has-copy">Decrypted Response (SOAP RSTR) <button type="button" class="saml-copy" onclick="return wstrust_response.copyField('wst_response_dec_xml');">Copy</button></label>
+      <textarea rows="16" id="wst_response_dec_xml" name="wst_response_dec_xml" readonly></textarea>
+    </div>
+  </div>
   <div id="tab_fields" class="saml-tabcontent">
     <div id="wst_fields_table">&nbsp;</div>
   </div>
+</fieldset>
+
+<fieldset class="saml-pane" id="pane_msg_sig">
+  <legend>Message Signature (WS-Security)</legend>
+  <p class="saml-note">The <code>ds:Signature</code> in the response's <code>wsse:Security</code> header: the STS's signature over the <code>wsu:Timestamp</code>, the <code>soap:Body</code> and whatever else it referenced, made when it answered. It is a different signature from the issued assertion's own (Validate Signature, below): that one says who issued the token, this one says this answer came from the STS unaltered. An encrypted response signed before it was encrypted (sign-then-encrypt, the WS-SecurityPolicy default) is verified after <strong>Decrypt</strong>, over the decrypted message; one encrypted and then signed is verified as it arrived. Both readings are tried.</p>
+  <div class="saml-field">
+    <label for="wst_trust_mode" title="How the signer's certificate is trusted. A signature that verifies against a certificate the response carried about itself proves the message was not altered; it does not prove who signed it.">Trust the signer by</label>
+    <select id="wst_trust_mode" name="wst_trust_mode" onchange="return wstrust_response.trustSettingsChanged();">
+      <option value="response">The certificate in the response — trusted only if ticked below</option>
+      <option value="ca">A CA trust chain I supply</option>
+    </select>
+  </div>
+  <div id="wst_trust_response_row" class="saml-field">
+    <label><input type="checkbox" id="wst_trust_response_cert" onchange="return wstrust_response.trustSettingsChanged();" /> Trust this certificate <span class="saml-note" id="wst_trust_response_fp"></span></label>
+    <p class="saml-note">Ticking trusts exactly this certificate (by its SHA-256 fingerprint, kept in this browser); a response signed with any other certificate is reported untrusted until you tick again.</p>
+  </div>
+  <div id="wst_trust_ca_row" class="saml-field" style="display:none;">
+    <label class="saml-has-copy" title="One or more CA certificates: a PEM bundle, or bare base64 DER. Every certificate here is a trust anchor; the signer must chain to one of them by issuer name, every signature, validity period, basicConstraints cA and keyUsage checked.">CA Trust Chain <button type="button" class="saml-copy" onclick="return wstrust_response.copyField('wst_ca_bundle');">Copy</button></label>
+    <textarea rows="5" id="wst_ca_bundle" name="wst_ca_bundle" placeholder="-----BEGIN CERTIFICATE-----" onchange="return wstrust_response.trustSettingsChanged();"></textarea>
+    <div class="saml-row">
+      <label for="wst_ca_file">Load .pem / .crt / .cer</label>
+      <input type="file" id="wst_ca_file" accept=".pem,.crt,.cer,.der,.txt" multiple onchange="return wstrust_response.loadCaFiles(this);" />
+    </div>
+  </div>
+  <div class="saml-row" style="margin-top:8px;">
+    <input type="button" class="saml-btn" value="Verify Message Signature" onclick="return wstrust_response.verifyMessage();" title="Verify the WS-Security message signature: each reference's digest, the SignatureValue, the Timestamp, and whether the signer is trusted." />
+    <input class="saml-status saml-grow" type="text" id="wst_msg_sig_status" readonly />
+  </div>
+  <div id="wst_msg_sig_details"></div>
 </fieldset>
 
 <fieldset class="saml-pane">
@@ -75,14 +112,24 @@
   <div id="wst_sig_details"></div>
 
   <div class="saml-sub">
-    <div class="saml-sub-title">Decrypt (EncryptedData / EncryptedAssertion)</div>
+    <div class="saml-sub-title">Decrypt (the response's EncryptedData / EncryptedAssertion)</div>
     <p class="saml-note" id="wst_dec_key_note">If the STS returns an encrypted token (a <code>&lt;xenc:EncryptedData&gt;</code> / <code>&lt;saml:EncryptedAssertion&gt;</code> in the RSTR, or a message-level EncryptedData), decrypt it in the browser with the requestor private key. Prefilled from the signing key on the WS-Trust Test Tools page.</p>
     <div class="saml-field">
-      <label class="saml-has-copy" title="Requestor private key (PKCS#8 PEM).">Decryption Key <button type="button" class="saml-copy" onclick="return wstrust_response.copyField('wst_dec_key');">Copy</button></label>
+      <label class="saml-has-copy" title="Requestor private key: PKCS#8, PKCS#1 (RSA PRIVATE KEY), SEC1 (EC PRIVATE KEY), an encrypted PKCS#8 or OpenSSL-encrypted key with its password below, or bare base64 DER.">Decryption Key <button type="button" class="saml-copy" onclick="return wstrust_response.copyField('wst_dec_key');">Copy</button></label>
       <textarea rows="3" id="wst_dec_key" name="wst_dec_key"></textarea>
     </div>
+    <div class="saml-field">
+      <label for="wst_dec_key_password" title="Only for an encrypted key. Never stored.">Key Password (encrypted keys only; never stored)</label>
+      <input type="password" id="wst_dec_key_password" name="wst_dec_key_password" autocomplete="off" />
+    </div>
     <div class="saml-row">
-      <input type="button" class="saml-btn" value="Decrypt" onclick="return wstrust_response.decryptToken();" title="Decrypt the EncryptedData / EncryptedAssertion in the response and show the plaintext token." />
+      <label for="wst_dec_p12">Import PKCS#12 (.p12 / .pfx)</label>
+      <input type="file" id="wst_dec_p12" accept=".p12,.pfx" />
+      <input type="password" id="wst_dec_p12_password" placeholder="PKCS#12 password" autocomplete="off" />
+      <input type="button" class="saml-btn" value="Import" onclick="return wstrust_response.importDecryptionP12();" title="Read the PKCS#12 in the browser and put its private key in the Decryption Key field. Nothing is uploaded." />
+    </div>
+    <div class="saml-row">
+      <input type="button" class="saml-btn" value="Decrypt" onclick="return wstrust_response.decryptToken();" title="Decrypt every EncryptedData in the response (the Body, an encrypted header, an EncryptedAssertion), show the decrypted response, extract the issued token, and verify the message signature again." />
       <input class="saml-status saml-grow" type="text" id="wst_dec_status" readonly />
     </div>
   </div>
