@@ -18,6 +18,18 @@ model WstrustResponseKeys {
   @storageKey(#{ area: "local", class: "ordinary" })
   wstrust_last_exchange: unknown;
 
+  // #639: the message-signature trust settings. The trusted certificate is
+  // its SHA-256 fingerprint, a public value; the CA bundle is public
+  // certificates. Neither is a secret.
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_resp_ca_bundle: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_resp_trust_mode: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_resp_trusted_cert_sha256: unknown;
+
   @storageKey(#{
     area: "local",
     class: "keypair",

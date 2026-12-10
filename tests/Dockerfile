@@ -976,6 +976,13 @@ COPY tests/hpke_jwe_engine.js tests/hpke_pq_vectors.json \
 # ../client/src, so the mirror is the only copy and there is nothing to
 # collide with.
 COPY tests/xmldsig_pqc.js ./
+# The WS-Trust response's message signature and the key readers (#639). Its
+# subjects are copied flat beside it, where their `require("./xmldsig")`
+# finds common/xmldsig.js's flat copy above, and x509.js, key_material.js and
+# pqc_x509.js are already flat for the PKI jobs. None of the three names is a
+# test's.
+COPY client/src/wss_verify.js client/src/key_import.js ./
+COPY tests/wstrust_response_security.js ./
 # FrodoKEM against the reference implementation's own Known Answer Tests. The
 # SUBJECT needs no flat copy — client/src/frodokem.js is in the tree `COPY
 # client/src` stages — but the VECTORS are data beside the test and their

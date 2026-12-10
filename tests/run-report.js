@@ -5549,6 +5549,23 @@ function buildJobs() {
     env: {},
   });
 
+  // THE WS-TRUST RESPONSE'S MESSAGE SIGNATURE AND ITS TRUST (#639). A
+  // pure-Node test of client/src/wss_verify.js and client/src/key_import.js,
+  // the modules wstrust_response.html and wstrust_tools.html run: the
+  // signature verified in both protection orders and when it is itself
+  // encrypted, a tampered digest named per reference, the trust decision
+  // (the response's certificate ticked or not, a CA chain that holds, an
+  // issuer that is not a CA), the issued token extracted alone after
+  // decryption with its own signature intact, and every key form the two
+  // pages accept — PKCS#1, encrypted PKCS#8, and a PKCS#12 whose key bag is
+  // BER, which node-forge refuses.
+  jobs.push({
+    name: "WS-Trust response: message signature (both orders), signer " +
+          "trust, token after decryption, key and PKCS#12 import",
+    script: "wstrust_response_security.js",
+    env: {},
+  });
+
   // FRODOKEM AND eFRODOKEM AGAINST THE PUBLISHED VECTORS. A pure-Node test of
   // client/src/frodokem.js, which is the only cryptographic primitive in this
   // project with NO LIBRARY BEHIND IT — @noble has no FrodoKEM, npm has none,

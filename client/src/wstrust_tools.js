@@ -27,6 +27,7 @@ var xdPqc = require("./xmldsig_pqc");
 var pqc = require("./pqc");
 var hbs = require("./hbs");
 var wm = require("./wstrust_msg");
+var keyImport = require("./key_import");
 var history = require("./wstrust_history");
 var log = bunyan.createLogger({ name: 'wstrust_tools',
     level: appconfig.logLevel });
@@ -671,7 +672,7 @@ function signWsSecurity(soapXml) {
         }),
         keyInfoXml: xd.derEncodedKeyValueXml(
             pqHexToBytes(val('wst_sp_cert'))) }
-    : { privateKeyPem: priv, certPem: val('wst_sp_cert') };
+    : classicalSigningKey(priv);
   log.debug("Leaving signWsSecurity().");
   return xd.signWsSecurity(soapXml, Object.assign({
     sigAlg: val('wst_sig_alg') || xd.SIG_ALG_RSA_SHA256,
@@ -679,9 +680,149 @@ function signWsSecurity(soapXml) {
   }, keyOpts));
 }
 
-// Encrypt the SOAP Body content with XML-Encryption (educational — most STSes
-// won't process an encrypted request body). Replaces the RST inside <soap:Body>
-// with an <xenc:EncryptedData>.
+// The classical signing key and certificate, read in whatever form they were
+// pasted or imported (#639): the key as PKCS#8, PKCS#1, SEC1, an encrypted
+// PKCS#8 or OpenSSL-encrypted key with the Key Password field, or bare
+// base64 DER; the certificate as PEM (a chain after it is kept and ignored
+// here) or bare base64 DER. xmldsig.js's classical WS-Security signer is RSA,
+// so another key type is named rather than failing deep inside forge.
+function classicalSigningKey(text) {
+  log.debug("Entering classicalSigningKey().");
+  var read = keyImport.readPrivateKey(text, val('wst_sp_key_password'));
+  if (read.key.type !== 'rsa') {
+    log.debug("Leaving classicalSigningKey(). Not RSA.");
+    throw new Error('The private key is ' + read.description + '; the ' +
+        'classical WS-Security signer here signs with RSA. Choose a ' +
+        'post-quantum Signature Algorithm for an ML-DSA / SLH-DSA key, or ' +
+        'use an RSA key.');
+  }
+  var certs = keyImport.readCertificates(val('wst_sp_cert'));
+  if (!certs.length) {
+    log.debug("Leaving classicalSigningKey(). No certificate.");
+    throw new Error('No signing certificate: paste one (PEM or base64 DER), ' +
+                    'load a certificate file, or import a PKCS#12.');
+  }
+  log.debug("Leaving classicalSigningKey(). " + read.description);
+  return { privateKeyPem: read.pem, certPem: certs[0] };
+}
+
+// The recipient certificate, PEM or bare base64 DER, as one PEM.
+function encryptionCertificatePem() {
+  log.debug("Entering encryptionCertificatePem().");
+  var certs = keyImport.readCertificates(val('wst_enc_cert'));
+  if (!certs.length) {
+    log.debug("Leaving encryptionCertificatePem(). None.");
+    throw new Error('No encryption certificate: paste the recipient\'s ' +
+                    'certificate (PEM or base64 DER) or load its file.');
+  }
+  log.debug("Leaving encryptionCertificatePem().");
+  return certs[0];
+}
+
+// Read a certificate file (.pem, .crt, .cer — PEM or DER, a bundle kept
+// whole) into a field, in the browser.
+function loadCertificateFile(input, fieldId) {
+  log.debug("Entering loadCertificateFile(). " + fieldId);
+  var file = input && input.files && input.files[0];
+  if (!file) {
+    log.debug("Leaving loadCertificateFile(). No file.");
+    return false;
+  }
+  var reader = new FileReader();
+  reader.onload = function () {
+    try {
+      var pems = keyImport.readCertificates(new Uint8Array(reader.result));
+      if (!pems.length) {
+        setStatus('wst_call_status', file.name + ' holds no certificate.');
+        return;
+      }
+      setVal(fieldId, pems.join(''));
+      saveState();
+      autoBuildRequest();
+      setStatus('wst_call_status', 'Loaded ' + pems.length +
+                ' certificate(s) from ' + file.name + '.');
+    } catch (e) {
+      log.debug("Caught in loadCertificateFile(): " + e.message);
+      setStatus('wst_call_status', file.name + ': ' + e.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+  log.debug("Leaving loadCertificateFile().");
+  return false;
+}
+
+// Read a private key file (PEM or DER) into the Private Key field.
+function loadKeyFile(input) {
+  log.debug("Entering loadKeyFile().");
+  var file = input && input.files && input.files[0];
+  if (!file) {
+    log.debug("Leaving loadKeyFile(). No file.");
+    return false;
+  }
+  var reader = new FileReader();
+  reader.onload = function () {
+    var bytes = new Uint8Array(reader.result);
+    var text = new TextDecoder().decode(bytes);
+    if (/-----BEGIN /.test(text)) {
+      setVal('wst_sp_private_key', text.trim());
+    } else {
+      // A DER key: kept as bare base64, which the reader accepts.
+      setVal('wst_sp_private_key', forge.util.encode64(
+          forge.util.binary.raw.encode(bytes)));
+    }
+    saveState();
+    autoBuildRequest();
+    setStatus('wst_call_status', 'Loaded the key from ' + file.name + '.');
+  };
+  reader.readAsArrayBuffer(file);
+  log.debug("Leaving loadKeyFile().");
+  return false;
+}
+
+// Import a PKCS#12 (.p12 / .pfx) into the signing key pair, in the browser:
+// the private key as PKCS#8, the certificate that carries its public half
+// first in the Certificate field, and the rest of the file's chain after it.
+function importSigningP12() {
+  log.debug("Entering importSigningP12().");
+  var input = el('wst_sp_p12');
+  var file = input && input.files && input.files[0];
+  if (!file) {
+    setStatus('wst_call_status', 'Choose a .p12 / .pfx file first.');
+    log.debug("Leaving importSigningP12(). No file.");
+    return false;
+  }
+  var reader = new FileReader();
+  reader.onload = function () {
+    try {
+      var p12 = keyImport.readPkcs12(new Uint8Array(reader.result),
+                                     val('wst_sp_p12_password'));
+      setVal('wst_sp_private_key', p12.privateKeyPem);
+      setVal('wst_sp_key_password', '');
+      setVal('wst_sp_cert', [p12.certPem].concat(p12.chainPems)
+        .filter(Boolean).join(''));
+      setVal('wst_sp_p12_password', '');
+      saveState();
+      autoBuildRequest();
+      setStatus('wst_call_status', 'Imported the ' + p12.description +
+                ' key' + (p12.friendlyName ? ' "' + p12.friendlyName + '"'
+                                           : '') +
+                ' and ' + (p12.certPem ? 1 + p12.chainPems.length : 0) +
+                ' certificate(s) from ' + file.name + '.' +
+                (p12.notes.length ? ' ' + p12.notes.join(' ') : ''));
+    } catch (e) {
+      log.debug("Caught in importSigningP12(): " + e.message);
+      setStatus('wst_call_status', 'PKCS#12 import failed: ' + e.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+  log.debug("Leaving importSigningP12().");
+  return false;
+}
+
+// Encrypt the SOAP Body content with XML Encryption, after any signature.
+// Replaces the RST inside <soap:Body> with an <xenc:EncryptedData>; iya-sts
+// opens it for an application that accepts encrypted elements
+// (wstrustAcceptEncryptedElements, or a request map naming the Body).
 function encryptSoapBody(soapXml) {
   log.debug("Entering encryptSoapBody().");
   var doc = new DOMParser().parseFromString(soapXml, 'application/xml');
@@ -692,7 +833,7 @@ function encryptSoapBody(soapXml) {
   if (!rst) throw new Error('No RST element in the body to encrypt.');
   var rstXml = new XMLSerializer().serializeToString(rst);
   var encXml = xd.encryptXml(rstXml, {
-    certPem: val('wst_enc_cert'),
+    certPem: encryptionCertificatePem(),
     dataAlg: val('wst_enc_data_alg'),
     keyAlg: val('wst_enc_key_alg'),
     type: val('wst_enc_type'),
@@ -739,7 +880,6 @@ function buildRequestUi() {
     var bits = (checked('wst_sign_request') ? 'signed' : 'unsigned') +
         (checked('wst_encrypt_request') ? ' + encrypted body' : '');
     var msg = 'Built ' + op + ' RequestSecurityToken (' + bits + ').';
-    if (checked('wst_encrypt_request')) msg += ' Note: most STSes will not accept an encrypted request body.';
     setStatus('wst_call_status', msg);
   } catch (e) {
     log.error('buildRequestUi: ' + e.message);
@@ -1124,6 +1264,9 @@ module.exports = {
   buildRequestUi,
   callSts,
   viewCertificate,
+  loadCertificateFile,
+  loadKeyFile,
+  importSigningP12,
   copyField,
   showTab,
   togglePane,

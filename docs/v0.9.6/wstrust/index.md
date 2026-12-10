@@ -61,6 +61,7 @@ the service you call is not iya-sts.
 | | |
 |---|---|
 | Issue, Renew, Validate, Cancel, delegation, and a signed request | [protocol.md](protocol.md) |
+| The response's message signature and the trust in its signer | [protocol.md](protocol.md#the-responses-message-signature) |
 
 ## Tutorials
 
@@ -70,6 +71,7 @@ the service you call is not iya-sts.
 | Renew it, validate it, and cancel it | [Renew, validate, cancel](tutorials.md#renew-validate-and-cancel) |
 | Authenticate with a signature | [Sign the request](tutorials.md#sign-the-request) |
 | Receive an encrypted token and open it | [An encrypted token](tutorials.md#an-encrypted-issued-token) |
+| Check the response's own signature, and decide whether to trust its signer | [Verify the message signature](tutorials.md#verify-the-responses-message-signature) |
 | Act for the subject of a token you already hold | [OnBehalfOf and ActAs](tutorials.md#onbehalfof-and-actas) |
 
 ## Related pages
