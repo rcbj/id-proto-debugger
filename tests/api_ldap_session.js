@@ -315,8 +315,21 @@ async function startDirectory() {
     return next();
   });
 
+  // Listen where "localhost" resolves FIRST, because that is the address the
+  // client dials (it connects to the first answer it checked). In the tests
+  // container that is ::1; listening on 127.0.0.1 there failed CI run
+  // 48584073233 once the api stopped dialling "[::1]" as a name.
+  const first = await new Promise(function (resolve, reject) {
+    require("dns").lookup("localhost", function (err, address) {
+      if (err) {
+        log.debug("Caught in startDirectory(): " + err.message);
+        return reject(err);
+      }
+      return resolve(address);
+    });
+  });
   await new Promise(function (resolve) {
-    server.listen(0, "127.0.0.1", resolve);
+    server.listen(0, first, resolve);
   });
   directory = { server: server, state: state, port: server.port,
                 url: "ldaps://localhost:" + server.port };

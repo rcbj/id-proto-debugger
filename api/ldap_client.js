@@ -747,6 +747,17 @@ function createLdapClient(appconfig, guard, log, deps) {
           // attribute.
           queueDisable: true
         });
+        // ldapjs takes the host off WHATWG URL's `hostname`, which keeps an
+        // IPv6 literal's brackets, and dials "[::1]" as a NAME: getaddrinfo
+        // ENOTFOUND (CI run 48584073233, where localhost resolved to ::1
+        // first). The fork is not patched from here; the parsed URL is
+        // corrected before its first connect attempt, which ldapjs makes
+        // from a backoff timer and never in the constructor.
+        (client.urls || []).forEach(function (u) {
+          if (u && /^\[.*\]$/.test(u.hostname)) {
+            u.hostname = u.hostname.slice(1, -1);
+          }
+        });
       } catch (e) {
         return reject(refuse('Could not create an LDAP client for ' + dialled +
           ': ' + e.message, 'ELDAPCLIENT'));
@@ -961,7 +972,12 @@ function createLdapClient(appconfig, guard, log, deps) {
     }
     const described = {
       target: {
-        url: conn.url.scheme + '://' + conn.url.host + ':' + conn.url.port,
+        // An IPv6 literal goes back in its brackets, or the URL reported
+        // (ldaps://::1:636) is not one a client could be given back.
+        url: conn.url.scheme + '://' +
+             (net.isIPv6(conn.url.host) ? '[' + conn.url.host + ']'
+                                        : conn.url.host) +
+             ':' + conn.url.port,
         host: conn.url.host,
         address: conn.target.address,
         port: conn.url.port,

@@ -178,6 +178,21 @@ async function setField(driver, id, value) {
   log.debug("Leaving setField().");
 }
 
+// A <select> cannot be cleared — WebDriver answers InvalidElementStateError —
+// so it is chosen by setting the value and telling the page, as a person's
+// choice would. CI run 48584073233 failed on setField() of the scope.
+async function chooseOption(driver, id, value) {
+  log.debug("Entering chooseOption(). " + id);
+  await driver.executeScript(
+    "var e = document.getElementById(arguments[0]);" +
+    "e.value = arguments[1];" +
+    "e.dispatchEvent(new Event('change', { bubbles: true }));",
+    id, value);
+  assert.strictEqual(await valueOf(driver, id), value,
+    "the select " + id + " has no option " + value);
+  log.debug("Leaving chooseOption().");
+}
+
 async function valueOf(driver, id) {
   log.debug("Entering valueOf(). " + id);
   const value = await driver.findElement(By.id(id)).getAttribute("value");
@@ -958,7 +973,7 @@ async function sessionModeKeepsOneConnection(driver) {
     JSON.stringify(status));
 
   await setField(driver, "ldap_search_base", baseDn);
-  await setField(driver, "ldap_search_scope", "base");
+  await chooseOption(driver, "ldap_search_scope", "base");
   await setField(driver, "ldap_search_filter", "(objectClass=*)");
   const searched = await operate(driver, "btn_ldap_search",
     "ldap_search_status", /succeeded|refused|HTTP|Session/,
@@ -1012,7 +1027,7 @@ async function sessionModeKeepsOneConnection(driver) {
     "the page still shows a session after it was closed");
 
   await click(driver, "ldap_mode_oneshot");
-  await setField(driver, "ldap_search_scope", "sub");
+  await chooseOption(driver, "ldap_search_scope", "sub");
   log.info("[session] Connect + Bind, a search on the connection, then " +
            "Unbind / Disconnect, each reported on its own.");
   log.debug("Leaving sessionModeKeepsOneConnection().");
