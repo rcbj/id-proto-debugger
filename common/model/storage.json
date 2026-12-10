@@ -4235,6 +4235,24 @@
       "area": "local"
     },
     {
+      "key": "wstrust_resp_ca_bundle",
+      "class": "ordinary",
+      "group": "client/src/wstrust_response.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_resp_trust_mode",
+      "class": "ordinary",
+      "group": "client/src/wstrust_response.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_resp_trusted_cert_sha256",
+      "class": "ordinary",
+      "group": "client/src/wstrust_response.js",
+      "area": "local"
+    },
+    {
       "key": "wstrust_wst_actas",
       "class": "ordinary",
       "group": "client/src/wstrust_tools.js",

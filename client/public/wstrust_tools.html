@@ -246,12 +246,28 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <input type="button" class="saml-btn" value="Download" onclick="return wstrust_tools.downloadKeys();" title="Download the key pair as PEM." />
           </div>
           <div class="saml-field">
-            <label class="saml-has-copy" title="Client private signing key (PKCS#8 PEM).">Private Key <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_sp_private_key');">Copy</button></label>
+            <label class="saml-has-copy" title="Client private signing key: PKCS#8 (PRIVATE KEY), PKCS#1 (RSA PRIVATE KEY), SEC1 (EC PRIVATE KEY), an encrypted PKCS#8 or OpenSSL-encrypted key with its password below, or bare base64 DER. A post-quantum key is hex.">Private Key <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_sp_private_key');">Copy</button></label>
             <textarea class="stored" rows="4" id="wst_sp_private_key" name="wst_sp_private_key"></textarea>
           </div>
+          <div class="saml-row">
+            <label for="wst_sp_key_file">Load key file</label>
+            <input type="file" id="wst_sp_key_file" accept=".pem,.key,.der,.p8,.pk8" onchange="return wstrust_tools.loadKeyFile(this);" />
+            <label for="wst_sp_key_password" title="Only for an encrypted key. Never stored.">Key Password</label>
+            <input type="password" id="wst_sp_key_password" name="wst_sp_key_password" autocomplete="off" placeholder="encrypted keys only; never stored" onchange="return wstrust_tools.buildRequestUi();" />
+          </div>
           <div class="saml-field">
-            <label class="saml-has-copy" title="Client signing certificate (self-signed X.509 PEM). Carried in the signature KeyInfo.">Certificate <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_sp_cert');">Copy</button></label>
+            <label class="saml-has-copy" title="Client signing certificate: PEM or bare base64 DER. A chain after it (from a PKCS#12) is kept; the first certificate is the one carried in the signature's BinarySecurityToken.">Certificate <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_sp_cert');">Copy</button></label>
             <textarea class="stored" rows="4" id="wst_sp_cert" name="wst_sp_cert"></textarea>
+          </div>
+          <div class="saml-row">
+            <label for="wst_sp_cert_file">Load certificate file</label>
+            <input type="file" id="wst_sp_cert_file" accept=".pem,.crt,.cer,.der" onchange="return wstrust_tools.loadCertificateFile(this, 'wst_sp_cert');" />
+          </div>
+          <div class="saml-row">
+            <label for="wst_sp_p12" title="Read a PKCS#12 keystore in the browser: its private key fills Private Key, its certificate (and any chain) fills Certificate. Nothing is uploaded, and the password is never stored.">Import PKCS#12 (.p12 / .pfx)</label>
+            <input type="file" id="wst_sp_p12" accept=".p12,.pfx" />
+            <input type="password" id="wst_sp_p12_password" placeholder="PKCS#12 password" autocomplete="off" />
+            <input type="button" class="saml-btn" value="Import" onclick="return wstrust_tools.importSigningP12();" />
           </div>
           <div class="saml-field saml-check">
             <input class="stored" type="checkbox" id="wst_save_keypair" name="wst_save_keypair" checked="checked" onchange="return wstrust_tools.onSaveKeyPairChange();" />
@@ -278,6 +294,10 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
           <div class="saml-field">
             <label class="saml-has-copy" title="Recipient certificate that wraps the session key.">Encryption Certificate <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_enc_cert');">Copy</button></label>
             <textarea class="stored" rows="5" id="wst_enc_cert" name="wst_enc_cert" title="Recipient certificate (PEM or bare base64 DER)."></textarea>
+          </div>
+          <div class="saml-row">
+            <label for="wst_enc_cert_file">Load certificate file</label>
+            <input type="file" id="wst_enc_cert_file" accept=".pem,.crt,.cer,.der" onchange="return wstrust_tools.loadCertificateFile(this, 'wst_enc_cert');" />
           </div>
           <div class="saml-row">
             <a href="/saml_cert.html?from=wstrust_tools.html" onclick="return wstrust_tools.viewCertificate('wst_enc_cert');" title="Show full details of the encryption certificate.">View certificate details &rarr;</a>

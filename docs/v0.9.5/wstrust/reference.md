@@ -71,11 +71,16 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 | Key Size | `wst_key_bits` | RSA modulus for **Generate Keys**. | 2048. Also 3072 and 4096. | Yes |
 | Generate Keys | | RSA pair and a self-signed certificate. | | |
 | Download | | The pair as PEM. | | |
-| Private Key | `wst_sp_private_key` | PKCS#8 PEM. | Empty | Key material, behind `wst_save_keypair` (`wstrust_wst_save_keypair`). Clearing the box removes it. |
-| Certificate | `wst_sp_cert` | A `BinarySecurityToken` in the security header. `KeyInfo` references it. | Empty | Same checkbox |
+| Private Key | `wst_sp_private_key` | PKCS#8, PKCS#1 (`RSA PRIVATE KEY`), SEC1 (`EC PRIVATE KEY`), an encrypted PKCS#8 or OpenSSL-encrypted key, or bare base64 DER. The classical signer signs with RSA; an EC key is named and refused. A post-quantum key is hex. | Empty | Key material, behind `wst_save_keypair` (`wstrust_wst_save_keypair`). Clearing the box removes it. |
+| Load key file | `wst_sp_key_file` | Reads a PEM or DER key file into **Private Key**, in the browser. | | Not stored |
+| Key Password | `wst_sp_key_password` | Only for an encrypted key. | Empty | Never stored |
+| Certificate | `wst_sp_cert` | PEM or bare base64 DER. The first certificate is the `BinarySecurityToken` in the security header, which `KeyInfo` references; a chain after it is kept and not sent. | Empty | Same checkbox |
+| Load certificate file | `wst_sp_cert_file` | A `.pem`, `.crt` or `.cer` file, PEM or DER. | | Not stored |
+| Import PKCS#12 | `wst_sp_p12`, `wst_sp_p12_password` | A `.p12` or `.pfx` read in the browser: PBES2 (AES) and the legacy 3DES and RC2 schemes, BER or DER. Fills **Private Key** with the key and **Certificate** with the certificate that carries its public half, then the rest of the file's chain. | | The password is never stored |
 | Save this key pair in browser localStorage | `wst_save_keypair` | The response page uses the private key to decrypt an encrypted token. The STS certificate in **Encryption Certificate** is left in storage either way. | On | The preference itself is stored |
 | Encrypt the request body | `wst_encrypt_request` | XML Encryption of the RST, in the browser, after the signature, to **Encryption Certificate**. On iya-sts that is the application's WS-Trust decryption certificate, or the realm's `KeyDescriptor use="encryption"` when the application has none. `GET /sts/cert` is the signing certificate. Requiring the element is the application's `wstrustEncryptRequest` map. `wstrustAcceptEncryptedElements` stays false unless ciphertext the map does not name must also be opened. | Off | Yes |
-| Encryption Certificate | `wst_enc_cert` | Certificate the session key is wrapped to. On iya-sts, the application's WS-Trust decryption certificate, or the realm `KeyDescriptor use="encryption"` when the application has none. | Empty | Yes. Not covered by the save-keypair checkbox. |
+| Encryption Certificate | `wst_enc_cert` | Certificate the session key is wrapped to, PEM or bare base64 DER. On iya-sts, the application's WS-Trust decryption certificate, or the realm `KeyDescriptor use="encryption"` when the application has none. | Empty | Yes. Not covered by the save-keypair checkbox. |
+| Load certificate file | `wst_enc_cert_file` | A `.pem`, `.crt` or `.cer` file, PEM or DER, into **Encryption Certificate**. | | Not stored |
 | Encrypted Type | `wst_enc_type` | Element (the whole RST) or Content. | Element | Yes |
 | Canonicalization | `wst_enc_c14n` | | None (serialize as-is). Also exclusive and inclusive C14N 1.0. | Yes |
 | Data Encryption Algorithm | `wst_enc_data_alg` | AES-GCM and AES-CBC at 256, 192 and 128, and Triple DES CBC. | AES-256-GCM | Yes |
@@ -113,14 +118,23 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 | Status | `wst_resp_status` | `response loaded`, a fault, or a parse error. | Not stored |
 | SOAP request | `wst_request_xml` | The request that was sent. | The hand-off is `wstrust_last_exchange` |
 | SOAP response | `wst_response_xml` | The full response, including a fault. | Same hand-off |
+| Decrypted Response | `wst_response_dec_xml` | After **Decrypt**: the response with every `EncryptedData` that opened replaced by its plaintext. | Not stored |
 | Fields | `wst_fields_table` | Operation, action, token type, key type, lifetime, AppliesTo, and the Validate or Cancel status. | Not stored |
-| Issued token | `wst_token_xml` | Contents of `RequestedSecurityToken`, or the decrypted assertion after **Decrypt**. | Not stored |
+| Trust the signer by | `wst_trust_mode` | **The certificate in the response** or **A CA trust chain I supply**. | `wstrust_resp_trust_mode` |
+| Trust this certificate | `wst_trust_response_cert` | Trusts the message signer's certificate, by its SHA-256 fingerprint. | `wstrust_resp_trusted_cert_sha256` |
+| CA Trust Chain | `wst_ca_bundle`, `wst_ca_file` | CA certificates, PEM or DER, pasted or loaded. Every one is a trust anchor; the path from the signer is checked link by link. | `wstrust_resp_ca_bundle` |
+| Verify Message Signature | | The `ds:Signature` in the response's `wsse:Security` header, over the message as received and after **Decrypt** over the decrypted message. Runs on load, after **Decrypt**, and when a trust setting changes. | |
+| Message signature status | `wst_msg_sig_status` | Valid or invalid, the protection order that held, and trusted or untrusted. | Not stored |
+| Message signature details | `wst_msg_sig_details` | Each reference with its digest result, the algorithms, the key reference, the signer certificate, the Timestamp, and the trust path. | Not stored |
+| Issued token | `wst_token_xml` | Contents of `RequestedSecurityToken`. After **Decrypt**, the issued token alone, as serialized in the decrypted message. | Not stored |
 | Token details | `wst_token_details` | | Not stored |
 | Validate Signature | | An enveloped signature, with the certificate in `KeyInfo`. | |
 | Signature status | `wst_sig_status` | | Not stored |
 | Signature details | `wst_sig_details` | | Not stored |
-| Decryption Key | `wst_dec_key` | Requestor private key. Prefilled from the signing key when that key was saved. | Not stored |
-| Decrypt | | Replaces `xenc:EncryptedData` with the token. An issued assertion named by the relying party's response map arrives as that element. Its `EncryptedKey` is in the response `wsse:Security` header. | |
+| Decryption Key | `wst_dec_key` | Requestor private key, in any form **Private Key** accepts. Prefilled from the signing key when that key was saved. | Not stored |
+| Key Password | `wst_dec_key_password` | Only for an encrypted key. | Never stored |
+| Import PKCS#12 | `wst_dec_p12`, `wst_dec_p12_password` | Puts a PKCS#12's private key in **Decryption Key**, in the browser. | The password is never stored |
+| Decrypt | | Opens every `xenc:EncryptedData` in the response (the Body, an encrypted header or signature, an `EncryptedAssertion`), each key found in the element or the response `wsse:Security` header, and puts each plaintext back where it stood. Then shows the decrypted response, the issued token alone, and verifies the message signature again. | |
 | Decrypt status | `wst_dec_status` | | Not stored |
 
 ## Operations history

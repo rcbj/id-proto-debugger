@@ -147,10 +147,68 @@ person, is not acting for anyone else.
 The SOAP request, the full response, and a **Fields** tab: operation,
 action, token type, key type, lifetime, AppliesTo, and the Validate or
 Cancel status. **Issued Token** is the contents of
-`RequestedSecurityToken`. **Validate Signature** checks an enveloped
-signature with the certificate in `KeyInfo`. **Decrypt** replaces an
-`EncryptedData` with the assertion. An issued SAML assertion that the
-relying party's response map names arrives as that element.
+`RequestedSecurityToken`. **Validate Signature** checks the issued
+assertion's own enveloped signature with the certificate in its
+`KeyInfo`.
+
+**Decrypt** opens every `xenc:EncryptedData` in the response: the
+Body, an encrypted header, an encrypted signature, an
+`EncryptedAssertion`. Each plaintext goes back where its ciphertext
+stood. The **Decrypted Response** tab shows that message. **Token XML**
+and **Token Details** then show the issued token alone, serialized as
+it stands in the decrypted message, so **Validate Signature** checks the
+assertion over its own bytes.
+
+## The response's message signature
+
+A response can carry two signatures. The assertion's says who issued
+the token. The `ds:Signature` in the response's `wsse:Security` header
+says this answer came from the STS and was not changed. It covers the
+`wsu:Timestamp`, the `soap:Body`, and whatever else the STS referenced.
+iya-sts writes it when `wstrustSignResponse` is on.
+
+**Message Signature (WS-Security)** verifies that header signature. It
+checks the digest of every reference, the `SignatureValue`, and the
+Timestamp. It names the element each reference resolves to, and warns
+when an id is repeated or a Body is not the envelope's own. The key is
+the certificate the `SecurityTokenReference` names: a
+`BinarySecurityToken` by its `wsu:Id`, a `ThumbprintSHA1` or
+`X509SubjectKeyIdentifier` key identifier, an `X509IssuerSerial`, or a
+`ds:X509Data` certificate. A key identifier is matched against the
+certificates in the response and in the CA trust chain you supply.
+RSA, RSA-PSS, ECDSA, EdDSA, ML-DSA and SLH-DSA signatures verify.
+
+The order of protection decides what is verified:
+
+| Order | What the page does |
+|---|---|
+| Sign, then encrypt (iya-sts's default, and WS-SecurityPolicy's) | The Body digest is over the plaintext. The signature fails over the message as received, and holds after **Decrypt**, over the decrypted message. |
+| Encrypt, then sign | The Body digest is over the ciphertext. The signature holds over the message as received. |
+| Encrypted signature (`wstrustEncryptSignature`) | The header carries an `EncryptedData` where the signature was. The page says so, and verifies it after **Decrypt**. |
+
+Both readings are tried, and the result names the order that held.
+
+### Trusting the signer
+
+A signature that verifies against the certificate the response carried
+proves the message was not changed. It does not prove who signed it.
+The page keeps the two apart, and **Trust the signer by** decides the
+second:
+
+* **The certificate in the response.** The signer is trusted only
+  when you tick **Trust this certificate**. The page remembers that
+  certificate by its SHA-256 fingerprint. A response signed with a
+  different certificate is untrusted until you tick again.
+* **A CA trust chain I supply.** Paste PEM certificates, or load
+  `.pem`, `.crt` or `.cer` files (PEM or DER). Every certificate in the
+  chain is a trust anchor. The page builds the path from the signer to
+  one of them by issuer name. It checks each signature, each validity
+  period, `basicConstraints` cA and `keyCertSign` on every issuer, and
+  `digitalSignature` on the signer. The result lists each link, and
+  names the one that failed. The signer's own certificate in the chain
+  is trusted as itself.
+
+The trust setting and the chain stay in this browser's localStorage.
 
 ## WS-Addressing
 
