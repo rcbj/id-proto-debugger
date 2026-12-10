@@ -304,3 +304,61 @@ textarea.ldap-field {
 }
 
 .ldap-pager-capped { color: #8a6d00; }
+
+/* --- Session mode and the TLS material (the connection pane). ------------ */
+
+.ldap-inline { display: inline-block; margin: 0 6px 0 0; }
+
+.ldap-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: normal;
+  margin: 0 12px 0 0;
+}
+
+.ldap-choice input { margin: 0; }
+
+.ldap-hint {
+  display: block;
+  font-size: 12px;
+  color: #555;
+  word-break: break-word;
+}
+
+/* Hidden by the mechanism select: a password field beside SASL EXTERNAL
+   would suggest one is sent, which is the point it does not. */
+.ldap-hidden { display: none; }
+
+.ldap-session-badge {
+  font-size: 12px;
+  font-weight: bold;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid #ccc;
+}
+
+.ldap-session-open { color: #2e7d32; border-color: #2e7d32; }
+.ldap-session-busy { color: #8a6d00; border-color: #8a6d00; }
+.ldap-session-closed { color: #666; }
+
+.ldap-step-result {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 3px;
+  padding: 6px 8px;
+  margin: 2px 0 8px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 260px;
+  overflow: auto;
+}
+
+/* The fields of one bind mechanism, toggled by the other (ldap-hidden). The
+   rule is here so the classes are defined: tests/ldap_page.js fails on an
+   `ldap-` class no sheet defines. */
+.ldap-simple-only,
+.ldap-external-only { min-width: 0; }

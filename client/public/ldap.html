@@ -44,6 +44,20 @@ api runs on.</p>
   being a side effect of the first search, so that &ldquo;my credentials are
   wrong&rdquo; and &ldquo;my filter is wrong&rdquo; never look alike. Every
   other pane binds with these same fields before it does anything.</p>
+  <div class="ldap-row" id="ldap_mode_row">
+    <span class="ldap-label ldap-inline">Mode</span>
+    <label class="ldap-choice" for="ldap_mode_oneshot">
+      <input type="radio" name="ldap_mode" id="ldap_mode_oneshot"
+             value="one-shot" checked>
+      One-shot &mdash; every operation connects, binds, runs and unbinds
+    </label>
+    <label class="ldap-choice" for="ldap_mode_session">
+      <input type="radio" name="ldap_mode" id="ldap_mode_session"
+             value="session">
+      Session &mdash; <em>Connect + Bind</em> once, then every operation runs
+      on that connection until <em>Unbind / Disconnect</em>
+    </label>
+  </div>
   <div class="ldap-grid">
     <div>
       <label class="ldap-label" for="ldap_url">Directory URL</label>
@@ -58,29 +72,149 @@ api runs on.</p>
              title="The naming context. The Users and Groups panes build their DNs under ou=users and ou=groups below this.">
     </div>
     <div>
+      <label class="ldap-label" for="ldap_mechanism">Bind mechanism</label>
+      <select class="ldap-field" id="ldap_mechanism" name="ldap_mechanism"
+              title="simple sends a DN and a password; SASL EXTERNAL sends no secret and asks the directory to take the identity the TLS client certificate established.">
+        <option value="simple" selected>simple &mdash; DN and password (RFC 4511 4.2)</option>
+        <option value="EXTERNAL">SASL EXTERNAL &mdash; the client certificate (RFC 4513 5.2.1.2)</option>
+      </select>
+    </div>
+    <div class="ldap-simple-only">
       <label class="ldap-label" for="ldap_bind_dn">Bind DN</label>
       <input class="ldap-field" type="text" id="ldap_bind_dn"
              name="ldap_bind_dn" placeholder="cn=admin,dc=example,dc=com"
              title="Leave empty for an anonymous bind.">
     </div>
-    <div>
+    <div class="ldap-simple-only">
       <label class="ldap-label" for="ldap_password">Password</label>
       <input class="ldap-field" type="password" id="ldap_password"
              name="ldap_password"
              title="Never written to localStorage. Seeded from this build's configuration on every load.">
     </div>
+    <div class="ldap-external-only">
+      <label class="ldap-label" for="ldap_authz_id">Authorization identity
+        (authzId, optional)</label>
+      <input class="ldap-field" type="text" id="ldap_authz_id"
+             name="ldap_authz_id" placeholder="dn:cn=alice,ou=people,dc=example,dc=com  or  u:alice"
+             title="Sent as SASL EXTERNAL's credentials, as written. Empty sends no credentials at all: be whoever the certificate says.">
+    </div>
   </div>
+
+  <details class="ldap-sub" id="ldap_tls_details">
+    <summary class="ldap-sub-title">TLS: trust anchors and a client
+      certificate (ldaps:// only)</summary>
+    <p class="ldap-note">A CA given here <strong>replaces</strong> the
+    platform&rsquo;s roots for this connection. The client certificate is
+    presented in the TLS handshake when the directory asks for one; SASL
+    EXTERNAL then binds as whoever it names. <strong>None of these fields is
+    saved</strong> &mdash; not in <code>localStorage</code>, not in the
+    history &mdash; and the key and the passphrases are never shown in the
+    Exchange pane.</p>
+    <div class="ldap-row">
+      <label class="ldap-choice" for="ldap_verify_server">
+        <input type="checkbox" id="ldap_verify_server" checked>
+        Verify the directory&rsquo;s certificate (leave on; off sends
+        <code>rejectUnauthorized: false</code>)
+      </label>
+    </div>
+    <label class="ldap-label" for="ldap_ca_pem">CA certificate(s), PEM</label>
+    <textarea class="ldap-field ldap-raw" rows="4" id="ldap_ca_pem"
+              name="ldap_ca_pem" autocomplete="off" spellcheck="false"
+              placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+    <div class="ldap-grid">
+      <div>
+        <label class="ldap-label" for="ldap_client_cert_pem">Client
+          certificate, PEM (its chain after it)</label>
+        <textarea class="ldap-field ldap-raw" rows="4"
+                  id="ldap_client_cert_pem" name="ldap_client_cert_pem"
+                  autocomplete="off" spellcheck="false"
+                  placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+      </div>
+      <div>
+        <label class="ldap-label" for="ldap_client_key_pem">Client private
+          key, PEM</label>
+        <textarea class="ldap-field ldap-raw" rows="4"
+                  id="ldap_client_key_pem" name="ldap_client_key_pem"
+                  autocomplete="off" spellcheck="false"
+                  placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+      </div>
+      <div>
+        <label class="ldap-label" for="ldap_client_key_passphrase">Key
+          passphrase (if encrypted)</label>
+        <input class="ldap-field" type="password"
+               id="ldap_client_key_passphrase"
+               name="ldap_client_key_passphrase" autocomplete="off">
+      </div>
+    </div>
+    <div class="ldap-grid">
+      <div>
+        <label class="ldap-label" for="ldap_client_pkcs12_file">&hellip;or a
+          PKCS#12 file (.p12 / .pfx) instead of the PEM pair</label>
+        <input class="ldap-field" type="file" id="ldap_client_pkcs12_file"
+               name="ldap_client_pkcs12_file" accept=".p12,.pfx">
+        <span class="ldap-hint" id="ldap_client_pkcs12_status">No PKCS#12
+          file loaded.</span>
+      </div>
+      <div>
+        <label class="ldap-label" for="ldap_client_pkcs12_passphrase">PKCS#12
+          passphrase</label>
+        <input class="ldap-field" type="password"
+               id="ldap_client_pkcs12_passphrase"
+               name="ldap_client_pkcs12_passphrase" autocomplete="off">
+      </div>
+      <div>
+        <input type="button" class="ldap-btn" id="btn_ldap_clear_pkcs12"
+               value="Forget the PKCS#12 file"
+               onclick="return ldap.clearPkcs12();">
+      </div>
+    </div>
+  </details>
+
   <p class="ldap-note">The password is <strong>not</strong> saved in
-  <code>localStorage</code> &mdash; every other field on this page is. Against
+  <code>localStorage</code> &mdash; nor is anything in the TLS section. Against
   this project&rsquo;s mock directory, <em>any</em> password is accepted except
   the literal string <code>invalid</code>, which is refused with a 49 so that a
   negative test has something to fail on.</p>
   <div class="ldap-row">
     <input type="button" class="ldap-btn" id="btn_ldap_bind" value="Bind"
            onclick="return ldap.testBind();"
-           title="Connect, perform a simple bind with the DN and password above, and unbind.">
+           title="One-shot: connect, bind with the fields above, and unbind.">
     <input class="ldap-status ldap-grow" type="text" id="ldap_bind_status"
            readonly>
+  </div>
+
+  <div class="ldap-sub" id="ldap_session_panel">
+    <div class="ldap-sub-title">Session</div>
+    <p class="ldap-note">RFC 4511 section 4.2: the bind belongs to the
+    <em>connection</em>. In session mode <strong>Connect + Bind</strong> opens
+    one connection and binds it, and every operation below runs on it, as
+    whoever that bind made it, until <strong>Unbind / Disconnect</strong>
+    sends the UnbindRequest and closes the socket. The api closes an idle or
+    old session itself, and a connection the directory drops is reported on
+    the next step.</p>
+    <div class="ldap-row">
+      <input type="button" class="ldap-btn" id="btn_ldap_connect"
+             value="Connect + Bind" onclick="return ldap.connectSession();"
+             title="Open a connection to the URL above, bind it, and keep it open.">
+      <input type="button" class="ldap-btn" id="btn_ldap_disconnect"
+             value="Unbind / Disconnect"
+             onclick="return ldap.disconnectSession();" disabled
+             title="Send the UnbindRequest and close the connection.">
+      <input type="button" class="ldap-btn" id="btn_ldap_session_refresh"
+             value="Refresh status"
+             onclick="return ldap.refreshSessionStatus();" disabled
+             title="Ask the api whether the connection is still open.">
+      <span class="ldap-session-badge ldap-session-closed"
+            id="ldap_session_state">Not connected</span>
+    </div>
+    <p class="ldap-result" id="ldap_session_status">No session. In one-shot
+      mode every operation opens a connection of its own.</p>
+    <label class="ldap-label" for="ldap_connect_result">Connect + Bind
+      result</label>
+    <pre class="ldap-step-result" id="ldap_connect_result">(not run)</pre>
+    <label class="ldap-label" for="ldap_disconnect_result">Unbind /
+      Disconnect result</label>
+    <pre class="ldap-step-result" id="ldap_disconnect_result">(not run)</pre>
   </div>
   <p class="ldap-limits" id="ldap_limits">Asking the api what it will do&hellip;</p>
 </fieldset>
@@ -379,6 +513,7 @@ api runs on.</p>
   &ldquo;did the field reach the api at all&rdquo; is a real question when a
   bind fails.</p>
   <p class="ldap-result" id="ldap_result_summary">&nbsp;</p>
+  <p class="ldap-hint" id="ldap_result_connection">&nbsp;</p>
   <label class="ldap-label ldap-has-copy" for="ldap_request_json">Request
   <button type="button" class="ldap-btn"
           onclick="return ldap.copyField('ldap_request_json');">Copy</button>

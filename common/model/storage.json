@@ -629,6 +629,11 @@
       "area": "local"
     },
     {
+      "key": "ldap_authz_id",
+      "class": "ordinary",
+      "group": "client/src/ldap.js"
+    },
+    {
       "key": "ldap_base_dn",
       "class": "ordinary",
       "group": "client/src/ldap.js"
@@ -675,6 +680,11 @@
     },
     {
       "key": "ldap_group_description",
+      "class": "ordinary",
+      "group": "client/src/ldap.js"
+    },
+    {
+      "key": "ldap_mechanism",
       "class": "ordinary",
       "group": "client/src/ldap.js"
     },

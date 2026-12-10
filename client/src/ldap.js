@@ -81,12 +81,22 @@ log.info("Log initialized. logLevel=" + log.level());
 var API_URL = appconfig.apiUrl || '';
 var BACKEND_AVAILABLE = appconfig.backendAvailable !== false;
 
-// Every field on this page is remembered EXCEPT the password, which follows the
-// project-wide rule: user configuration goes to localStorage, credentials do
-// not. There is no opt-out checkbox here because there is no key pair to keep —
-// nothing on this page generates key material.
+// The open session, or null — its secret included, and held HERE ONLY (see
+// "Session" below). And a PKCS#12 file the reader loaded, likewise in memory.
+var session = null;
+var pkcs12File = null;
+
+// Every field on this page is remembered EXCEPT the password and the whole of
+// the TLS section, which follow the project-wide rule: user configuration goes
+// to localStorage, credentials do not. The client key, its passphrase and a
+// PKCS#12 file are credentials outright; the CA and the client CERTIFICATE are
+// not secret, but they are left out too, because a field that is remembered
+// beside one that is not invites the reader to assume the key was as well. The
+// session's secret is held in a variable and nowhere else (see `session`).
+// The mechanism and the authzId are configuration, and are remembered.
 var REMEMBERED = [
   'ldap_url', 'ldap_bind_dn', 'ldap_base_dn',
+  'ldap_mechanism', 'ldap_authz_id',
   'ldap_search_base', 'ldap_search_scope', 'ldap_search_filter',
   'ldap_search_attributes', 'ldap_search_size_limit',
   'ldap_search_page_size',
@@ -167,6 +177,8 @@ function loadState() {
     ldap_url: appconfig.ldapUrlDefault || '',
     ldap_bind_dn: appconfig.ldapBindDnDefault || '',
     ldap_base_dn: appconfig.ldapBaseDnDefault || '',
+    ldap_mechanism: 'simple',
+    ldap_authz_id: '',
     ldap_search_base: appconfig.ldapBaseDnDefault || '',
     ldap_search_scope: 'sub',
     ldap_search_filter: '(objectClass=*)',
@@ -212,20 +224,33 @@ function loadState() {
 // Both halves of the exchange, verbatim, because this page's whole claim is to
 // show what happened. The request is recorded BEFORE the call, so a call that
 // never answers still leaves the reader something to look at.
-function showRequest(path, body) {
+// The members of a request body that are secrets. Each is shown as its LENGTH:
+// "did the field reach the api at all" is a real question when a bind fails,
+// and a debugger that answers it with silence sends people hunting in the
+// wrong place. The certificate and the CA are not secrets and are shown.
+var REDACTED = ['password', 'clientKeyPem', 'clientKeyPassphrase',
+                'clientPkcs12', 'clientPkcs12Passphrase'];
+
+function showRequest(path, body, method, sessionSecret) {
   log.debug("Entering showRequest(). path=" + path);
-  var shown = JSON.parse(JSON.stringify(body));
-  // The password is redacted here and nowhere else. Its LENGTH is kept,
-  // because "did the field reach the api at all" is a real question when a bind
-  // fails, and a debugger that answers it with silence sends people hunting in
-  // the wrong place.
-  if (typeof shown.password === 'string') {
-    shown.password = '(' + shown.password.length + ' characters, not shown)';
+  var shown = body === null || body === undefined ? null :
+    JSON.parse(JSON.stringify(body));
+  // The secrets are redacted here and nowhere else.
+  REDACTED.forEach(function (name) {
+    if (shown && typeof shown[name] === 'string') {
+      shown[name] = '(' + shown[name].length + ' characters, not shown)';
+    }
+  });
+  var text = (method || 'POST') + ' ' + API_URL + path + '\n';
+  if (sessionSecret) {
+    text += 'Authorization: Bearer (the session secret, ' +
+      sessionSecret.length + ' characters, not shown)\n';
   }
-  setVal('ldap_request_json',
-         'POST ' + API_URL + path + '\n' +
-         'Content-Type: application/json\n\n' +
-         JSON.stringify(shown, null, 2));
+  if (shown !== null) {
+    text += 'Content-Type: application/json\n\n' +
+      JSON.stringify(shown, null, 2);
+  }
+  setVal('ldap_request_json', text);
   setVal('ldap_response_json', '');
   setText('ldap_result_summary', '');
   log.debug("Leaving showRequest().");
@@ -233,8 +258,17 @@ function showRequest(path, body) {
 
 function showResponse(status, payload) {
   log.debug("Entering showResponse(). status=" + status);
+  var shown = payload;
+  // The one secret an ANSWER carries: a session's, handed back once by
+  // Connect + Bind. It is the page's to hold, not to display.
+  if (payload && payload.session && typeof payload.session.secret ===
+      'string') {
+    shown = JSON.parse(JSON.stringify(payload));
+    shown.session.secret = '(' + payload.session.secret.length +
+      ' characters, held by this page in memory only, not shown)';
+  }
   setVal('ldap_response_json',
-         'HTTP ' + status + '\n\n' + JSON.stringify(payload, null, 2));
+         'HTTP ' + status + '\n\n' + JSON.stringify(shown, null, 2));
   log.debug("Leaving showResponse().");
 }
 
@@ -272,36 +306,111 @@ function showResult(payload) {
 // The connection fields every operation carries. Read fresh each time rather
 // than cached, because a reader who changes the URL and presses the same button
 // again expects the new one to be used.
+//
+// Only what is set is sent, so a simple bind with the TLS section empty is the
+// same three members it always was. Under SASL EXTERNAL no DN and no password
+// are sent at all: the identity is the certificate's, and a password field
+// that went along "just in case" would be a secret sent for nothing.
 function connection() {
   log.debug("Entering connection().");
-  var out = {
-    url: val('ldap_url').trim(),
-    bindDn: val('ldap_bind_dn').trim(),
-    password: val('ldap_password')
+  var out = { url: val('ldap_url').trim() };
+  var mechanism = val('ldap_mechanism') || 'simple';
+  if (mechanism === 'EXTERNAL') {
+    out.mechanism = 'EXTERNAL';
+    var authzId = val('ldap_authz_id').trim();
+    if (authzId) {
+      out.authzId = authzId;
+    }
+  } else {
+    out.bindDn = val('ldap_bind_dn').trim();
+    out.password = val('ldap_password');
+  }
+  var verify = el('ldap_verify_server');
+  if (verify && !verify.checked) {
+    out.rejectUnauthorized = false;
+  }
+  var tlsFields = {
+    caPem: 'ldap_ca_pem',
+    clientCertificatePem: 'ldap_client_cert_pem',
+    clientKeyPem: 'ldap_client_key_pem',
+    clientKeyPassphrase: 'ldap_client_key_passphrase'
   };
+  Object.keys(tlsFields).forEach(function (name) {
+    var value = val(tlsFields[name]);
+    if (value.trim()) {
+      out[name] = name === 'clientKeyPassphrase' ? value : value.trim();
+    }
+  });
+  if (pkcs12File) {
+    out.clientPkcs12 = pkcs12File.base64;
+    var p12Passphrase = val('ldap_client_pkcs12_passphrase');
+    if (p12Passphrase) {
+      out.clientPkcs12Passphrase = p12Passphrase;
+    }
+  }
   log.debug("Leaving connection(). url=" + out.url);
   return out;
 }
 
+// The members of a one-shot body that name the connection. An operation on a
+// session sends none of them: its connection is the session's, and the api
+// would not read them.
+var CONNECTION_MEMBERS = ['url', 'bindDn', 'password', 'mechanism', 'authzId',
+  'rejectUnauthorized', 'caPem', 'clientCertificatePem', 'clientKeyPem',
+  'clientKeyPassphrase', 'clientPkcs12', 'clientPkcs12Passphrase'];
+
 // Perform one operation. Returns a promise of {status, payload}; it NEVER
 // rejects for a directory answering "no", and the callers depend on that — see
 // the note in api/ldap_client.js about the three outcomes.
+//
+// IN SESSION MODE the same call goes to the session instead: the path becomes
+// /ldap/session/<id>/<operation>, the connection members are dropped, and the
+// secret goes in the Authorization header. Every caller is unchanged — the
+// panes do not know which mode they are in, which is the point: the operation
+// is the same LDAP operation either way, and only the connection differs.
 function callApi(path, body, operation, dn, detailText, statusId) {
   log.debug("Entering callApi(). path=" + path);
-  showRequest(path, body);
+  var onSession = sessionMode() && path !== '/ldap/bind';
+  var headers = { 'Content-Type': 'application/json' };
+  var server = body.url || '';
+  var connectionText = 'Ran on a one-shot connection: connected, bound, ' +
+    'ran and unbound for this one operation.';
+  if (onSession) {
+    if (!session) {
+      var why = 'Session mode is selected but no session is open. Press ' +
+        'Connect + Bind first, or choose One-shot.';
+      statusBad(statusId, why);
+      log.debug("Leaving callApi(). No session.");
+      return Promise.resolve({ status: 0, payload: { error: why } });
+    }
+    var op = path.replace(/^\/ldap\//, '');
+    path = '/ldap/session/' + session.id + '/' + op;
+    body = JSON.parse(JSON.stringify(body));
+    CONNECTION_MEMBERS.forEach(function (name) {
+      delete body[name];
+    });
+    headers.Authorization = 'Bearer ' + session.secret;
+    server = session.url;
+    connectionText = 'Ran on session ' + shortId(session.id) + ' (' +
+      session.boundAs + ', open since ' + localTime(session.openedAt) + ').';
+    detailText = (detailText ? detailText + ' — ' : '') + 'on session ' +
+      shortId(session.id);
+  }
+  showRequest(path, body, 'POST', onSession ? session.secret : null);
+  setText('ldap_result_connection', connectionText);
   statusBusy(statusId, 'Sending ' + operation + '…');
   var entryId = history.record({
     operation: operation,
     dn: dn || '',
     detailText: detailText || '',
     code: '',
-    server: body.url || '',
+    server: server,
     result: history.SENT
   });
   renderHistory();
   return fetch(API_URL + path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: headers,
     body: JSON.stringify(body)
   }).then(function (response) {
     return response.text().then(function (text) {
@@ -320,6 +429,9 @@ function callApi(path, body, operation, dn, detailText, statusId) {
     showResponse(answer.status, answer.payload);
     showResult(answer.payload);
     var payload = answer.payload || {};
+    if (onSession) {
+      noteSessionAnswer(answer.status, payload);
+    }
     var code = payload.result ? String(payload.result.code) : '';
     if (answer.status === 200 && payload.ok) {
       history.update(entryId, history.SUCCESS,
@@ -343,9 +455,7 @@ function callApi(path, body, operation, dn, detailText, statusId) {
                      'HTTP ' + answer.status + ': ' +
                      (payload.error || 'no message'));
       statusBad(statusId, 'HTTP ' + answer.status + ' from the api: ' +
-                (payload.error || 'no message') + (answer.status === 400 ?
-                ' (this service refused the request)' :
-                ' (the directory could not be reached)'));
+                (payload.error || 'no message') + httpMeaning(answer.status));
     }
     // The history row is rewritten rather than patched in place, because the
     // renderer is the same one that drew it and a second implementation of the
@@ -462,8 +572,16 @@ function loadLimits() {
       'operation after ' + limits.limits.callTimeout + ' ms, and it stops ' +
       'accumulating a search result at ' + limits.limits.maxEntries +
       ' entries or ' + limits.limits.maxResultBytes + ' bytes. It does not ' +
-      'follow referrals, does not offer StartTLS, and supports no SASL ' +
-      'mechanism — simple bind only. The address policy is ' +
+      'follow referrals and does not offer StartTLS. It binds with ' +
+      (limits.bindMechanisms ? 'simple or SASL ' +
+       [].concat(limits.saslMechanisms).join(', ') + ', and on ldaps:// ' +
+       'presents a client certificate if one is given' :
+       'simple bind only') + '. ' + (limits.sessions ? 'A session holds ' +
+      'its connection open for at most ' +
+      Math.round(limits.sessions.lifetimeMs / 60000) + ' minutes, and ' +
+      'closes it after ' + Math.round(limits.sessions.idleMs / 60000) +
+      ' idle; the api keeps at most ' + limits.sessions.maxPerCaller +
+      ' per caller. ' : '') + 'The address policy is ' +
       (limits.addressPolicyEnabled ? 'ON, so private and loopback addresses ' +
        'are refused' : 'off on this deployment, which is why a directory on ' +
        'a private address can be reached') + '.');
@@ -473,6 +591,458 @@ function loadLimits() {
     log.warn('could not read /ldap/limits: ' + error.message);
   });
   log.debug("Leaving loadLimits().");
+}
+
+// --- Session ---------------------------------------------------------------
+//
+// RFC 4511 section 4.2: the bind state belongs to the CONNECTION. One-shot
+// mode hides that — every operation connects, binds, runs and unbinds, so the
+// bind looks like an argument of the search. Session mode shows it: Connect +
+// Bind is one step with a result of its own, the operations after it run on
+// that connection as whoever the bind made it, and Unbind / Disconnect is a
+// step with a result of its own too.
+//
+// THE SECRET. POST /ldap/session hands back the session's id and a secret, and
+// every later call presents the secret as `Authorization: Bearer`. It lives in
+// `session` below and nowhere else: not in localStorage, not in the history,
+// not in the Exchange pane (showRequest and showResponse redact it). A reload
+// forgets it, and the api's idle timeout then closes the connection — which is
+// the same thing the pagehide handler asks for sooner.
+
+function sessionMode() {
+  log.debug("Entering sessionMode().");
+  var radio = el('ldap_mode_session');
+  log.debug("Leaving sessionMode().");
+  return !!(radio && radio.checked);
+}
+
+function shortId(id) {
+  log.debug("Entering shortId().");
+  log.debug("Leaving shortId().");
+  return String(id || '').slice(0, 8) + '…';
+}
+
+// What an HTTP status means on this page, said after the api's own message.
+function httpMeaning(status) {
+  log.debug("Entering httpMeaning(). status=" + status);
+  var text = ' (the directory could not be reached)';
+  if (status === 400) {
+    text = ' (this service refused the request)';
+  } else if (status === 401) {
+    text = ' (that is not this session\'s secret)';
+  } else if (status === 404 || status === 410) {
+    text = ' (the session is gone)';
+  } else if (status === 409) {
+    text = ' (an operation is already running on this session)';
+  }
+  log.debug("Leaving httpMeaning().");
+  return text;
+}
+
+function localTime(iso) {
+  log.debug("Entering localTime().");
+  var when = iso ? new Date(iso) : null;
+  log.debug("Leaving localTime().");
+  return when && !isNaN(when.getTime()) ? when.toLocaleTimeString() :
+    String(iso || '');
+}
+
+// The one line the reader looks at: who the connection is bound as, since
+// when, how, and with which certificate.
+function renderSession() {
+  log.debug("Entering renderSession().");
+  var badge = el('ldap_session_state');
+  var connect = el('btn_ldap_connect');
+  var disconnect = el('btn_ldap_disconnect');
+  var refresh = el('btn_ldap_session_refresh');
+  if (!session) {
+    if (badge) {
+      badge.textContent = 'Not connected';
+      badge.className = 'ldap-session-badge ldap-session-closed';
+    }
+    if (connect) connect.disabled = false;
+    if (disconnect) disconnect.disabled = true;
+    if (refresh) refresh.disabled = true;
+    log.debug("Leaving renderSession(). No session.");
+    return;
+  }
+  if (badge) {
+    badge.textContent = session.state === 'busy' ? 'Connected (busy)' :
+      'Connected';
+    badge.className = 'ldap-session-badge ' + (session.state === 'busy' ?
+      'ldap-session-busy' : 'ldap-session-open');
+  }
+  if (connect) connect.disabled = true;
+  if (disconnect) disconnect.disabled = false;
+  if (refresh) refresh.disabled = false;
+  var text = 'Connected to ' + session.url + ' as ' + session.boundAs +
+    ' since ' + localTime(session.openedAt) + '. Mechanism: ' +
+    (session.mechanism === 'EXTERNAL' ? 'SASL EXTERNAL' : 'simple') +
+    '. Client certificate: ' + (session.clientSubject ?
+      session.clientSubject + ' (presented if the directory asked)' :
+      'none configured') + '. Session ' + shortId(session.id) + ', ' +
+    session.operations + ' operation(s) so far; closes if idle at ' +
+    localTime(session.idleExpiresAt) + ', and at ' +
+    localTime(session.expiresAt) + ' in any case.';
+  if (!sessionMode()) {
+    text += ' One-shot is selected, so operations do NOT run on it.';
+  }
+  setText('ldap_session_status', text);
+  log.debug("Leaving renderSession().");
+}
+
+// Fold an answer about the session into what the page holds: a view to keep
+// it current, or a closure to forget it and say why.
+function noteSessionAnswer(status, payload) {
+  log.debug("Entering noteSessionAnswer(). status=" + status);
+  if (!session) {
+    log.debug("Leaving noteSessionAnswer(). No session.");
+    return;
+  }
+  var view = payload && payload.session;
+  if (status === 410 || status === 404 ||
+      (payload && payload.code === 'ELDAPCONNECTIONCLOSED') ||
+      (view && view.state === 'closed')) {
+    var why = payload && payload.error ? payload.error :
+      'The session is closed.';
+    session = null;
+    renderSession();
+    setText('ldap_session_status', 'Disconnected. ' + why);
+    log.debug("Leaving noteSessionAnswer(). The session is gone.");
+    return;
+  }
+  if (view && view.id === session.id) {
+    session.state = view.state;
+    session.operations = view.operations;
+    session.idleExpiresAt = view.idleExpiresAt || session.idleExpiresAt;
+    session.expiresAt = view.expiresAt || session.expiresAt;
+  }
+  renderSession();
+  log.debug("Leaving noteSessionAnswer().");
+}
+
+// One HTTP call for the three session steps. Never rejects.
+function sessionCall(method, path, body) {
+  log.debug("Entering sessionCall(). " + method + " " + path);
+  var headers = {};
+  var init = { method: method, headers: headers };
+  if (body) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  var secret = session && method !== 'POST' ? session.secret : null;
+  if (secret) {
+    headers.Authorization = 'Bearer ' + secret;
+  }
+  showRequest(path, body || null, method, secret);
+  log.debug("Leaving sessionCall(). The call is in flight.");
+  return fetch(API_URL + path, init).then(function (response) {
+    return response.text().then(function (text) {
+      var payload;
+      try {
+        payload = JSON.parse(text);
+      } catch (e) {
+        // Not JSON: something in front of the api answered. The text is the
+        // only evidence there is.
+        log.debug("Caught in sessionCall(): " + ((e && e.message) || e));
+        payload = { error: text };
+      }
+      showResponse(response.status, payload);
+      return { status: response.status, payload: payload };
+    });
+  }).catch(function (error) {
+    log.debug("Caught in sessionCall(): " +
+              ((error && error.message) || error));
+    showResponse('(no response)', { error: String(error && error.message) });
+    return { status: 0, payload: { error: 'The call to the api failed: ' +
+      (error && error.message) + '. The api is at ' + API_URL + '.' } };
+  });
+}
+
+function certificateLine(label, cert) {
+  log.debug("Entering certificateLine().");
+  log.debug("Leaving certificateLine().");
+  return cert ? label + cert.subject + '\n' + label.replace(/./g, ' ') +
+    'issued by ' + cert.issuer +
+    ', valid ' + cert.validFrom + ' to ' + cert.validTo : label + 'none';
+}
+
+// Connect + Bind's result, as a reader checks it: where, how the TLS went,
+// who the bind was for, what the directory said, and how long each half took.
+function describeConnect(status, payload) {
+  log.debug("Entering describeConnect(). status=" + status);
+  var lines = [];
+  if (payload.target) {
+    lines.push('Target:     ' + payload.target.url + ' (' +
+      (payload.target.address || '?') + ':' + payload.target.port + ')');
+  }
+  var t = payload.tls;
+  if (t) {
+    lines.push('TLS:        ' + (t.protocol || '?') + ', ' + (t.cipher || '?') +
+      '; server certificate ' + (t.authorized ? 'VERIFIED' : 'NOT verified' +
+      (t.authorizationError ? ' (' + t.authorizationError + ')' : '')) +
+      ' against ' + (t.customCa ? 'the CA given here' :
+      'the platform\'s roots') + (t.verifyServer ? '' :
+      ' — verification was turned off'));
+    lines.push(certificateLine('            server: ', t.serverCertificate));
+    lines.push(t.clientCertificate ?
+      certificateLine('            client: ', t.clientCertificate) +
+      '\n            (' + t.clientCertificate.source + '; ' +
+      t.clientCertificate.note + ')' :
+      '            client: no client certificate was configured');
+  } else if (payload.target && !payload.target.secure) {
+    lines.push('TLS:        none (ldap://; this service offers no StartTLS)');
+  }
+  var b = payload.bind;
+  if (b) {
+    lines.push('Bind:       ' + (b.mechanism === 'EXTERNAL' ?
+      'SASL EXTERNAL, ' + (b.authzId ? 'authzId ' + b.authzId :
+      'no authzId (be whoever the certificate says)') :
+      'simple, ' + (b.anonymous ? 'anonymous' : b.dn + ', password ' +
+      b.passwordChars + ' characters (not shown)')));
+  }
+  if (payload.result) {
+    lines.push('Result:     ' + payload.result.code + ' (' +
+      payload.result.name + ')' + (payload.diagnosticMessage ? ' — ' +
+      payload.diagnosticMessage : ''));
+  } else if (payload.error) {
+    lines.push('Failed:     HTTP ' + status + ' — ' + payload.error +
+      (payload.code ? ' [' + payload.code + ']' : ''));
+  }
+  if (payload.timing) {
+    lines.push('Timing:     ' + payload.timing.totalMs + ' ms in total; ' +
+      'connect ' + payload.timing.connectMs + ' ms, bind ' +
+      payload.timing.bindMs + ' ms');
+  }
+  if (payload.session) {
+    lines.push('Session:    ' + payload.session.id + ', bound as ' +
+      payload.session.boundAs);
+  } else if (status === 200) {
+    lines.push('Session:    none — a refused bind leaves the connection ' +
+      'anonymous, so it was closed rather than kept');
+  }
+  log.debug("Leaving describeConnect().");
+  return lines.join('\n');
+}
+
+function connectSession() {
+  log.debug("Entering connectSession().");
+  saveState();
+  if (session) {
+    statusBad('ldap_bind_status', 'A session is already open. Unbind / ' +
+              'Disconnect it first: one connection per page.');
+    log.debug("Leaving connectSession(). Already connected.");
+    return false;
+  }
+  var body = connection();
+  var who = body.mechanism === 'EXTERNAL' ? 'SASL EXTERNAL' :
+    (body.bindDn || '(anonymous)');
+  setVal('ldap_connect_result', '');
+  setText('ldap_connect_result', 'Connecting to ' + body.url + '…');
+  setText('ldap_disconnect_result', '(not run)');
+  statusBusy('ldap_bind_status', 'Connect + Bind…');
+  var entryId = history.record({ operation: 'bind', dn: who,
+    detailText: 'Connect + Bind (session)', code: '', server: body.url,
+    result: history.SENT });
+  renderHistory();
+  sessionCall('POST', '/ldap/session', body).then(function (answer) {
+    var payload = answer.payload || {};
+    showResult(payload);
+    setText('ldap_connect_result', describeConnect(answer.status, payload));
+    if (answer.status === 200 && payload.ok && payload.session) {
+      var t = payload.tls;
+      session = {
+        id: payload.session.id,
+        secret: payload.session.secret,
+        url: body.url,
+        mechanism: payload.bind ? payload.bind.mechanism : 'simple',
+        boundAs: payload.session.boundAs,
+        openedAt: payload.session.openedAt,
+        idleExpiresAt: payload.session.idleExpiresAt,
+        expiresAt: payload.session.expiresAt,
+        operations: payload.session.operations,
+        state: payload.session.state,
+        clientSubject: t && t.clientCertificate ?
+          t.clientCertificate.subject : ''
+      };
+      if (!sessionMode()) {
+        el('ldap_mode_session').checked = true;
+      }
+      history.update(entryId, history.SUCCESS, 'result 0 (success), ' +
+                     'session ' + shortId(session.id));
+      statusOk('ldap_bind_status', 'Connected and bound as ' +
+               session.boundAs + '. Every operation now runs on this ' +
+               'connection.');
+    } else if (answer.status === 200) {
+      var code = payload.result ? payload.result.code : '?';
+      var name = payload.result ? payload.result.name : 'unknown';
+      history.update(entryId, history.FAILURE,
+                     'result ' + code + ' (' + name + ')');
+      statusBad('ldap_bind_status', 'The directory refused the bind: ' +
+                'result ' + code + ' (' + name + ')' +
+                (payload.diagnosticMessage ? ' — ' +
+                 payload.diagnosticMessage : '') + '. No session was kept.');
+    } else {
+      history.update(entryId, history.FAILURE, 'HTTP ' + answer.status +
+                     ': ' + (payload.error || 'no message'));
+      statusBad('ldap_bind_status', 'HTTP ' + answer.status + ' from the ' +
+                'api: ' + (payload.error || 'no message') +
+                httpMeaning(answer.status));
+    }
+    renderHistory();
+    renderSession();
+  });
+  log.debug("Leaving connectSession().");
+  return false;
+}
+
+function disconnectSession() {
+  log.debug("Entering disconnectSession().");
+  if (!session) {
+    setText('ldap_disconnect_result', 'There is no session to close.');
+    log.debug("Leaving disconnectSession(). No session.");
+    return false;
+  }
+  var closing = session;
+  var entryId = history.record({ operation: 'unbind', dn: closing.boundAs,
+    detailText: 'Unbind / Disconnect, session ' + shortId(closing.id),
+    code: '', server: closing.url, result: history.SENT });
+  renderHistory();
+  setText('ldap_disconnect_result', 'Unbinding…');
+  sessionCall('DELETE', '/ldap/session/' + closing.id, null)
+    .then(function (answer) {
+      var payload = answer.payload || {};
+      var lines = [];
+      if (answer.status === 200 && payload.unbind) {
+        var u = payload.unbind;
+        lines.push('Unbind sent:   ' + (u.unbindSent ? 'yes ' +
+          '(UnbindRequest, RFC 4511 section 4.3)' : 'no'));
+        lines.push('Socket closed: ' + (u.socketClosed ? 'yes' : 'no') +
+          (u.closedAfterUnbind ? ' — the directory closed its end in ' +
+           'answer' : ' — closed by this end'));
+        lines.push('Timing:        ' + u.ms + ' ms');
+        lines.push('Session:       ' + closing.id + ', ' +
+          payload.session.operations + ' operation(s), open ' +
+          payload.session.lifetimeMs + ' ms');
+        history.update(entryId, history.SUCCESS, 'unbound, socket closed');
+        session = null;
+      } else {
+        lines.push('HTTP ' + answer.status + ' — ' +
+          (payload.error || 'no message') + (payload.code ? ' [' +
+          payload.code + ']' : ''));
+        history.update(entryId, history.FAILURE, 'HTTP ' + answer.status +
+                       ': ' + (payload.error || 'no message'));
+        if (answer.status !== 409) {
+          noteSessionAnswer(answer.status, payload);
+        }
+      }
+      setText('ldap_disconnect_result', lines.join('\n'));
+      renderHistory();
+      renderSession();
+      if (!session && answer.status === 200) {
+        setText('ldap_session_status', 'Disconnected: unbound and the ' +
+                'socket closed.');
+      }
+    });
+  log.debug("Leaving disconnectSession().");
+  return false;
+}
+
+function refreshSessionStatus() {
+  log.debug("Entering refreshSessionStatus().");
+  if (!session) {
+    renderSession();
+    log.debug("Leaving refreshSessionStatus(). No session.");
+    return false;
+  }
+  sessionCall('GET', '/ldap/session/' + session.id, null)
+    .then(function (answer) {
+      noteSessionAnswer(answer.status, answer.payload || {});
+    });
+  log.debug("Leaving refreshSessionStatus().");
+  return false;
+}
+
+// Leaving the page closes the connection rather than leaving it to the idle
+// timeout. `keepalive` lets the request outlive the page; sendBeacon cannot
+// send a DELETE or a header.
+function closeOnLeave() {
+  log.debug("Entering closeOnLeave().");
+  if (session) {
+    try {
+      fetch(API_URL + '/ldap/session/' + session.id, { method: 'DELETE',
+        headers: { Authorization: 'Bearer ' + session.secret },
+        keepalive: true });
+    } catch (e) {
+      // The page is going away; the api's idle timeout closes it anyway.
+      log.debug("Caught in closeOnLeave(): " + ((e && e.message) || e));
+    }
+  }
+  log.debug("Leaving closeOnLeave().");
+}
+
+// SASL EXTERNAL sends no DN and no password, so those fields are hidden while
+// it is chosen, and the authzId field only while it is.
+function onMechanismChange() {
+  log.debug("Entering onMechanismChange().");
+  var external = val('ldap_mechanism') === 'EXTERNAL';
+  var simple = document.querySelectorAll('.ldap-simple-only');
+  var ext = document.querySelectorAll('.ldap-external-only');
+  Array.prototype.forEach.call(simple, function (node) {
+    node.classList.toggle('ldap-hidden', external);
+  });
+  Array.prototype.forEach.call(ext, function (node) {
+    node.classList.toggle('ldap-hidden', !external);
+  });
+  if (external) {
+    var details = el('ldap_tls_details');
+    if (details) details.open = true;
+  }
+  log.debug("Leaving onMechanismChange().");
+}
+
+function onModeChange() {
+  log.debug("Entering onModeChange().");
+  renderSession();
+  log.debug("Leaving onModeChange().");
+}
+
+// A PKCS#12 file is read into memory as base64 and kept in `pkcs12File` only.
+function loadPkcs12(event) {
+  log.debug("Entering loadPkcs12().");
+  var input = event && event.target;
+  var file = input && input.files && input.files[0];
+  if (!file) {
+    log.debug("Leaving loadPkcs12(). No file.");
+    return;
+  }
+  var reader = new FileReader();
+  reader.onload = function () {
+    var bytes = new Uint8Array(reader.result);
+    var binary = '';
+    for (var i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    pkcs12File = { name: file.name, base64: btoa(binary) };
+    setText('ldap_client_pkcs12_status', 'Loaded ' + file.name + ' (' +
+            bytes.length + ' bytes), held in this page only.');
+  };
+  reader.onerror = function () {
+    pkcs12File = null;
+    setText('ldap_client_pkcs12_status', 'Could not read ' + file.name + '.');
+  };
+  reader.readAsArrayBuffer(file);
+  log.debug("Leaving loadPkcs12().");
+}
+
+function clearPkcs12() {
+  log.debug("Entering clearPkcs12().");
+  pkcs12File = null;
+  setVal('ldap_client_pkcs12_file', '');
+  setVal('ldap_client_pkcs12_passphrase', '');
+  setText('ldap_client_pkcs12_status', 'No PKCS#12 file loaded.');
+  log.debug("Leaving clearPkcs12().");
+  return false;
 }
 
 // --- Search ----------------------------------------------------------------
@@ -1209,6 +1779,17 @@ function init() {
     });
     e.addEventListener('keyup', refreshDerivedDns);
   });
+  ['ldap_mode_oneshot', 'ldap_mode_session'].forEach(function (id) {
+    var radio = el(id);
+    if (radio) radio.addEventListener('change', onModeChange);
+  });
+  var mechanism = el('ldap_mechanism');
+  if (mechanism) mechanism.addEventListener('change', onMechanismChange);
+  var p12 = el('ldap_client_pkcs12_file');
+  if (p12) p12.addEventListener('change', loadPkcs12);
+  window.addEventListener('pagehide', closeOnLeave);
+  onMechanismChange();
+  renderSession();
   if (!BACKEND_AVAILABLE) {
     // Every button needs the api. Saying so once, up front, is better than
     // eleven identical failures — and this branch is what the deployed static
@@ -1225,6 +1806,11 @@ if (typeof window !== 'undefined') {
 
 module.exports = {
   testBind: testBind,
+  connectSession: connectSession,
+  disconnectSession: disconnectSession,
+  refreshSessionStatus: refreshSessionStatus,
+  clearPkcs12: clearPkcs12,
+  onMechanismChange: onMechanismChange,
   runSearch: runSearch,
   onChangePageSize: onChangePageSize,
   goToSearchPage: goToSearchPage,
@@ -1253,5 +1839,6 @@ module.exports = {
   usersDn: usersDn,
   groupsDn: groupsDn,
   userDn: userDn,
-  groupDn: groupDn
+  groupDn: groupDn,
+  connection: connection
 };

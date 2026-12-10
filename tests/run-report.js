@@ -3180,6 +3180,25 @@ function buildJobs() {
   if (ldapProtocolSkip) ldapProtocolJob.skip = ldapProtocolSkip;
   jobs.push(ldapProtocolJob);
 
+  // LDAP SESSIONS, CLIENT CERTIFICATES AND SASL EXTERNAL. api/ldap_sessions.js
+  // holds a connection open across requests for a caller, which is state a
+  // shared service keeps per SOCKET, so what this job asserts is mostly the
+  // bounds: two sessions in parallel never see each other's bind, a second
+  // operation on a busy session is refused (409) rather than interleaved,
+  // another caller's secret is refused (401), the caps hold under a burst,
+  // and the idle timeout and the lifetime close the SOCKET (the directory
+  // counts its connections). And the SASL EXTERNAL bind ldapjs's client
+  // cannot send, against the fork's own server with `saslMechanisms`, with a
+  // client certificate in the handshake. Node only, against an in-process
+  // directory on 127.0.0.1 — no api, no mock, no browser — so it is not gated
+  // on either.
+  jobs.push({
+    name: "LDAP sessions (one connection across requests, its bounds, a " +
+        "client certificate and the SASL EXTERNAL bind)",
+    script: "api_ldap_session.js",
+    env: {},
+  });
+
   // The PAGE, which covers the four things that only exist in a browser and
   // every one of which is a way for this workflow to be broken while the
   // protocol is perfect:
