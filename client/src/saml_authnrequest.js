@@ -55,6 +55,7 @@ var appconfig = require(process.env.CONFIG_FILE);
 var bunyan = require("bunyan");
 var xd = require("./xmldsig");
 var sm = require("./saml_message");
+var wv = require("./wss_verify"); // a verifier for any key family (#639)
 var log = bunyan.createLogger({ name: 'saml_authnrequest',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -691,7 +692,8 @@ function validateSignature() {
   try {
     // originalXml, NOT the pretty-printed textarea: added whitespace changes
     // the digest of a signed subtree.
-    res = xd.verifyXmlSignature(originalXml, cert ? { certPem: cert } : {});
+    res = xd.verifyXmlSignature(originalXml,
+                                wv.signatureOptions(originalXml, cert));
   } catch (e) {
     setVal('sar_sig_status', 'Validation error: ' + e.message);
     log.debug("Leaving validateSignature(). Threw.");

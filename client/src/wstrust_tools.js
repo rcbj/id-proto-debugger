@@ -24,7 +24,8 @@ var xd = require("./xmldsig");
 // The post-quantum SignatureMethods and the bridge to their engines.
 // See docs/v0.9.5/xmldsig-pqc.md.
 var xdPqc = require("./xmldsig_pqc");
-var pqc = require("./pqc");
+var pqKeys = require("./pq_xml_keys");
+var x509 = require("./x509");
 var hbs = require("./hbs");
 var wm = require("./wstrust_msg");
 var keyImport = require("./key_import");
@@ -360,34 +361,21 @@ function onOperationChange() {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // THE POST-QUANTUM HALF. The key pair lives in `wst_sp_private_key` /
-// `wst_sp_cert` holding HEX, the convention every other signing pane here now
-// uses, and there is no certificate — the draft defines no X.509 profile for
-// one of these keys.
+// `wst_sp_cert`: a PKCS#8 PEM and its RFC 9881 (ML-DSA) or RFC 9909
+// (SLH-DSA) certificate, or the older HEX pair (pq_xml_keys.js, #639).
 //
-// **WHAT GOES OUT IS NOT A WS-SECURITY TOKEN REFERENCE**, and that is worth
-// knowing before pointing this at Apache CXF. WS-Security carries a signer's
-// certificate as a BinarySecurityToken with a SecurityTokenReference to it,
-// and nothing equivalent is registered for a post-quantum key. So the
-// Signature carries an ordinary XMLDSIG KeyInfo holding a
-// dsig11:DEREncodedKeyValue: valid XML Signature, and a shape a strict STS may
-// well refuse. Being able to send it and see what happens is the point.
+// **WITH A CERTIFICATE THE SIGNER IS A BinarySecurityToken**, referenced by
+// a SecurityTokenReference exactly as an RSA signer is — the X.509 Token
+// Profile shape iya-sts and Apache CXF resolve. With hex the Signature
+// carries an ordinary XMLDSIG KeyInfo holding a dsig11:DEREncodedKeyValue:
+// valid XML Signature, and not a WS-Security token reference, which a strict
+// STS refuses. Being able to send that and see what happens stays possible.
 // ---------------------------------------------------------------------------
 function pqMethod() {
   log.debug("Entering pqMethod().");
   var spec = xd.SIG_METHODS[val('wst_sig_alg') || xd.SIG_ALG_RSA_SHA256];
   log.debug("Leaving pqMethod().");
   return (spec && spec.postQuantum) ? spec : null;
-}
-
-function pqHexToBytes(hex) {
-  log.debug("Entering pqHexToBytes().");
-  var clean = String(hex || '').replace(/[^0-9a-fA-F]/g, '');
-  var out = new Uint8Array(clean.length / 2);
-  for (var i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.substr(i * 2, 2), 16);
-  }
-  log.debug("Leaving pqHexToBytes(). " + out.length + " bytes.");
-  return out;
 }
 
 function pqBytesToHex(bytes) {
@@ -409,18 +397,36 @@ function generateKeys() {
               'pair…');
     setTimeout(function () {
       try {
-        var pair = pqSpec.family === 'hsslms'
-          ? hbs.hssKeygen({ levels: [{ lms: 'LMS_SHA256_M32_H5',
-                                       lmots: 'LMOTS_SHA256_N32_W8' }] })
-          : pqc.generateAkpKeyPair(pqSpec.alg);
+        if (pqSpec.family !== 'hsslms') {
+          pqKeys.generateWithCertificate(pqSpec, x509,
+              'CN=ws-trust-debugger-client (' + pqSpec.alg + ')')
+            .then(function (g) {
+              setVal('wst_sp_private_key', g.privatePem);
+              setVal('wst_sp_cert', g.certPem);
+              setStatus('wst_call_status', 'Generated a ' + pqSpec.label +
+                        ' key pair and a self-signed certificate (RFC 9881 ' +
+                        '/ RFC 9909). The Security header carries it as a ' +
+                        'BinarySecurityToken. In product mode an STS ' +
+                        'accepts only a certificate it registered or ' +
+                        'issued.');
+              saveState();
+              autoBuildRequest();
+            }, function (err) {
+              log.error('generateKeys: ' + err.message);
+              setStatus('wst_call_status', 'Key generation error: ' +
+                        err.message);
+            });
+          return;
+        }
+        var pair = hbs.hssKeygen({ levels: [{
+          lms: 'LMS_SHA256_M32_H5', lmots: 'LMOTS_SHA256_N32_W8' }] });
         setVal('wst_sp_private_key',
                pqBytesToHex(pair.priv || pair.privateKey));
         setVal('wst_sp_cert', pqBytesToHex(pair.pub || pair.publicKey));
-        setStatus('wst_call_status', 'Generated a ' + pqSpec.label + ' key ' +
-                  'pair (hex, not PEM). The Security header will carry a ' +
+        setStatus('wst_call_status', 'Generated an HSS/LMS key pair (hex, ' +
+                  'not PEM). The Security header will carry a ' +
                   'dsig11:DEREncodedKeyValue rather than a ' +
-                  'BinarySecurityToken — nothing equivalent is registered ' +
-                  'for a post-quantum key, so a strict STS may refuse it.');
+                  'BinarySecurityToken, so a strict STS may refuse it.');
         saveState();
         autoBuildRequest();
       } catch (e) {
@@ -665,13 +671,10 @@ function signWsSecurity(soapXml) {
       'private key — generate a key pair.');
   var pqSpec = pqMethod();
   var keyOpts = pqSpec
-    ? { signer: xdPqc.signerFor(pqHexToBytes(priv), {
-          onKeyAdvanced: function (next) {
-            setVal('wst_sp_private_key', pqBytesToHex(next));
-          }
-        }),
-        keyInfoXml: xd.derEncodedKeyValueXml(
-            pqHexToBytes(val('wst_sp_cert'))) }
+    ? pqKeys.signingOptions(pqSpec, priv, val('wst_sp_cert'),
+        xdPqc.signerFor, function (next) {
+          setVal('wst_sp_private_key', pqBytesToHex(next));
+        })
     : classicalSigningKey(priv);
   log.debug("Leaving signWsSecurity().");
   return xd.signWsSecurity(soapXml, Object.assign({
@@ -832,7 +835,19 @@ function encryptSoapBody(soapXml) {
   while (c) { if (c.nodeType === 1) { rst = c; break; } c = c.nextSibling; }
   if (!rst) throw new Error('No RST element in the body to encrypt.');
   var rstXml = new XMLSerializer().serializeToString(rst);
-  var encXml = xd.encryptXml(rstXml, {
+  // AN ML-KEM RECIPIENT (RFC 9935 certificate, SPKI or hex) is
+  // encapsulated to whatever the Key Transport menu says — RSA transport
+  // cannot reach it — in iya-sts's wire form (pq_xml_keys.js); any other
+  // recipient takes the menu's method, as before.
+  var kem = pqKeys.kemEncryptionOptions(val('wst_enc_cert'), xdPqc.kemFor);
+  var encXml = xd.encryptXml(rstXml, kem ? {
+    dataAlg: val('wst_enc_data_alg'),
+    keyAlg: kem.keyAlg,
+    kem: kem.kem,
+    kemPublicKey: kem.kemPublicKey,
+    type: val('wst_enc_type'),
+    c14nMode: val('wst_enc_c14n')
+  } : {
     certPem: encryptionCertificatePem(),
     dataAlg: val('wst_enc_data_alg'),
     keyAlg: val('wst_enc_key_alg'),

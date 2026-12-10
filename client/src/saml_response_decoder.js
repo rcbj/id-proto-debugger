@@ -63,6 +63,7 @@ var appconfig = require(process.env.CONFIG_FILE);
 var bunyan = require("bunyan");
 var xd = require("./xmldsig");
 var sm = require("./saml_message");
+var wv = require("./wss_verify"); // a verifier for any key family (#639)
 var log = bunyan.createLogger({ name: 'saml_response_decoder',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -939,7 +940,8 @@ function validateSignatures() {
     try {
       // originalXml, NOT the pretty-printed textarea: added whitespace changes
       // the digest of a signed subtree.
-      mres = xd.verifyXmlSignature(originalXml, cert ? { certPem: cert } : {});
+      mres = xd.verifyXmlSignature(originalXml,
+                                   wv.signatureOptions(originalXml, cert));
     } catch (e) {
       mres = { valid: false, error: e.message };
     }
@@ -974,8 +976,9 @@ function validateSignatures() {
     }
     var ares;
     try {
-      ares = xd.verifyXmlSignature(assertionXmlFor(entry),
-                                   cert ? { certPem: cert } : {});
+      var assertionXml = assertionXmlFor(entry);
+      ares = xd.verifyXmlSignature(assertionXml,
+                                   wv.signatureOptions(assertionXml, cert));
     } catch (e) {
       ares = { valid: false, error: e.message };
     }
