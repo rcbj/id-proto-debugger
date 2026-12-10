@@ -663,6 +663,16 @@ function renderSession() {
     if (connect) connect.disabled = false;
     if (disconnect) disconnect.disabled = true;
     if (refresh) refresh.disabled = true;
+    // The bind status line said "Connected and bound as …" when the session
+    // opened, and nothing took it back: after Unbind / Disconnect, or a
+    // session the api closed, the badge said Not connected and the line
+    // still said bound. It follows the session down. A one-shot Bind's
+    // result, or a refusal, is left alone: it never claimed a connection.
+    var bound = el('ldap_bind_status');
+    if (bound && /^Connected and bound as /.test(String(bound.value))) {
+      bound.value = 'Not bound: the session ended, and its bind with it.';
+      bound.className = 'ldap-status ldap-grow';
+    }
     log.debug("Leaving renderSession(). No session.");
     return;
   }
@@ -915,11 +925,20 @@ function disconnectSession() {
       var lines = [];
       if (answer.status === 200 && payload.unbind) {
         var u = payload.unbind;
+        // Two different facts, which read as a contradiction when the
+        // second was worded "the directory closed its end" beside an
+        // Exchange pane saying closedBy: client: WHO ENDED THE SESSION (this
+        // client, by asking) and WHICH SIDE CLOSED THE TCP CONNECTION (after
+        // an UnbindRequest the server closes it, RFC 4511 section 4.3).
+        lines.push('Ended by:      this client (Unbind / Disconnect; ' +
+          'closedBy: client)');
         lines.push('Unbind sent:   ' + (u.unbindSent ? 'yes ' +
           '(UnbindRequest, RFC 4511 section 4.3)' : 'no'));
         lines.push('Socket closed: ' + (u.socketClosed ? 'yes' : 'no') +
-          (u.closedAfterUnbind ? ' — the directory closed its end in ' +
-           'answer' : ' — closed by this end'));
+          (!u.socketClosed ? '' : u.closedAfterUnbind ?
+           ' — after the UnbindRequest the directory closed the ' +
+           'connection, as RFC 4511 section 4.3 says it does' :
+           ' — this end closed it'));
         lines.push('Timing:        ' + u.ms + ' ms');
         lines.push('Session:       ' + closing.id + ', ' +
           payload.session.operations + ' operation(s), open ' +

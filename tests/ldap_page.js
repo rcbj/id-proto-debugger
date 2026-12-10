@@ -1025,6 +1025,16 @@ async function sessionModeKeepsOneConnection(driver) {
     JSON.stringify(unbound));
   await waitForText(driver, "ldap_session_state", /Not connected/, 10000,
     "the page still shows a session after it was closed");
+  assert.ok(/Ended by: +this client/.test(unbound),
+    "the unbind step says who ended the session. Got: " +
+    JSON.stringify(unbound));
+  assert.ok(!/closed its end/.test(unbound),
+    "and no longer words the server's close as if it ended the session");
+  const afterBind = await valueOf(driver, "ldap_bind_status");
+  assert.ok(!/Connected and bound as/.test(afterBind) &&
+            /Not bound/.test(afterBind),
+    "the bind status line follows the session down. Got: " +
+    JSON.stringify(afterBind));
 
   await click(driver, "ldap_mode_oneshot");
   await chooseOption(driver, "ldap_search_scope", "sub");
