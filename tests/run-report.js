@@ -3190,14 +3190,29 @@ function buildJobs() {
   // counts its connections). And the SASL EXTERNAL bind ldapjs's client
   // cannot send, against the fork's own server with `saslMechanisms`, with a
   // client certificate in the handshake. Node only, against an in-process
-  // directory on 127.0.0.1 — no api, no mock, no browser — so it is not gated
-  // on either.
-  jobs.push({
+  // directory on localhost — no mock, no browser — so it needs no api
+  // LISTENING. It does need the api's CODE: it requires api/ldap_sessions.js
+  // and ldapjs from api/node_modules, which a static deployment's run (the
+  // live-site workflow) never installs, and LDAP is not on such a
+  // deployment anyway. So it skips when ldapOff, like its two siblings;
+  // the containerized suite still runs it.
+  const ldapSessionJob = {
     name: "LDAP sessions (one connection across requests, its bounds, a " +
         "client certificate and the SASL EXTERNAL bind)",
     script: "api_ldap_session.js",
     env: {},
-  });
+  };
+  if (ldapOff) {
+    ldapSessionJob.skip =
+      "LDAP is not on this deployment: RFC 4511 is BER over a TCP socket, " +
+      "so a static site has no LDAP session to hold. This job loads the " +
+      "api's LDAP modules in process (api/ldap_sessions.js and ldapjs from " +
+      "api/node_modules), which a run against a static deployment does not " +
+      "install. Run it against the containerized stack " +
+      "(./docker-run-tests.sh) or a local checkout with the api's " +
+      "dependencies installed, or set LDAP_AVAILABLE=true where they are.";
+  }
+  jobs.push(ldapSessionJob);
 
   // The PAGE, which covers the four things that only exist in a browser and
   // every one of which is a way for this workflow to be broken while the
