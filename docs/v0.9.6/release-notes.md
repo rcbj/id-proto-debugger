@@ -14,6 +14,20 @@ release is numbered, built and published is
 
 In development. Changes are described here as they land.
 
+### LDAP: sessions, client certificates and SASL EXTERNAL
+
+The LDAP page has a **session mode**: *Connect + Bind* opens one connection
+and binds it, every operation then runs on that connection as whoever the
+bind made it, and *Unbind / Disconnect* sends the UnbindRequest and closes
+the socket — each step with its own result. One-shot mode is unchanged and
+still the default. On `ldaps:` a connection can present a **client
+certificate** (PEM or PKCS#12) and trust a **CA of your own**, and the bind
+can be **SASL EXTERNAL** with an optional authzId. The api gains
+`POST /ldap/session`, `GET` and `DELETE /ldap/session/{id}`, and the six
+operations under `/ldap/session/{id}/`; four new api settings bound the
+sessions (`ldapSessionMax`, `ldapSessionMaxPerCaller`, `ldapSessionIdleMs`,
+`ldapSessionLifetimeMs`). [LDAP](ldap.md).
+
 ### The test stacks run iya-sts 1.1.0
 
 The compose files, the image mirror and iya-sts's companion name the

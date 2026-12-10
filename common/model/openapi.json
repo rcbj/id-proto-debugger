@@ -1775,6 +1775,926 @@
         }
       }
     },
+    "/ldap/session": {
+      "post": {
+        "operationId": "ldapSessionOpen",
+        "description": "Connect + Bind and KEEP the connection: an LDAP session. The answer\ncarries the session's id and its secret; every later call on it presents\nthe secret as `Authorization: Bearer <secret>`.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionOpened"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: this service refused the request, and says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Ldap.Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelRefusal"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: the far end could not be reached, or did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.Failure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ldap.Connection"
+              }
+            }
+          }
+        },
+        "x-checked-in-code": "api/ldap_sessions.js: ldapSessionMax and ldapSessionMaxPerCaller, counted by the caller's address before the connection is opened (400, ELDAPSESSIONLIMIT); then every check POST /ldap/bind makes"
+      }
+    },
+    "/ldap/session/{id}": {
+      "get": {
+        "operationId": "ldapSessionStatus",
+        "description": "What a session's connection is now.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), a closed one is reported once (410)"
+      },
+      "delete": {
+        "operationId": "ldapSessionClose",
+        "description": "Unbind (RFC 4511 section 4.3) and close a session's connection.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionClosed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), no operation is running (409), a closed one is reported once (410)"
+      }
+    },
+    "/ldap/session/{id}/add": {
+      "post": {
+        "operationId": "ldapSessionAdd",
+        "description": "Add an entry on a session's connection.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.Answer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: this service refused the request, and says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Ldap.Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelRefusal"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: the far end could not be reached, or did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ldap.AddFields"
+              }
+            }
+          }
+        },
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)"
+      }
+    },
+    "/ldap/session/{id}/compare": {
+      "post": {
+        "operationId": "ldapSessionCompare",
+        "description": "Compare on a session's connection.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.Answer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: this service refused the request, and says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Ldap.Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelRefusal"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: the far end could not be reached, or did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ldap.CompareFields"
+              }
+            }
+          }
+        },
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)"
+      }
+    },
+    "/ldap/session/{id}/delete": {
+      "post": {
+        "operationId": "ldapSessionDelete",
+        "description": "Delete an entry on a session's connection.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.Answer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: this service refused the request, and says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Ldap.Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelRefusal"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: the far end could not be reached, or did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ldap.DeleteFields"
+              }
+            }
+          }
+        },
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)"
+      }
+    },
+    "/ldap/session/{id}/modify": {
+      "post": {
+        "operationId": "ldapSessionModify",
+        "description": "Modify an entry on a session's connection.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.Answer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: this service refused the request, and says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Ldap.Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelRefusal"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: the far end could not be reached, or did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ldap.ModifyFields"
+              }
+            }
+          }
+        },
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)"
+      }
+    },
+    "/ldap/session/{id}/modifydn": {
+      "post": {
+        "operationId": "ldapSessionModifyDn",
+        "description": "Rename or move an entry on a session's connection.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.Answer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: this service refused the request, and says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Ldap.Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelRefusal"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: the far end could not be reached, or did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ldap.ModifyDnFields"
+              }
+            }
+          }
+        },
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)"
+      }
+    },
+    "/ldap/session/{id}/search": {
+      "post": {
+        "operationId": "ldapSessionSearch",
+        "description": "Search on a session's connection.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 with a JSON body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.Answer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: this service refused the request, and says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Ldap.Failure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelRefusal"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Access is unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The server cannot find the requested resource.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: the far end could not be reached, or did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ldap.SessionFailure"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LDAP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ldap.SearchFields"
+              }
+            }
+          }
+        },
+        "x-checked-in-code": "api/ldap_sessions.js: the session exists (404), the Bearer secret is its own (401), one operation at a time (409), a closed one is reported once (410)"
+      }
+    },
     "/model/gaps": {
       "get": {
         "operationId": "modelGaps",
@@ -8657,6 +9577,39 @@
         },
         "description": "One step of a SPNEGO handshake: a GET of a protected resource."
       },
+      "Ldap.AddFields": {
+        "type": "object",
+        "properties": {
+          "dn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The DN of the entry to create.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: an empty DN is refused (ELDAPNODN)"
+          },
+          "attributes": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Attribute name to a value or an array of values, each sent as text.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: at least one attribute (ELDAPNOATTRIBUTES)"
+          }
+        },
+        "description": "An add (RFC 4511 section 4.7)."
+      },
       "Ldap.AddRequest": {
         "type": "object",
         "required": [
@@ -8707,6 +9660,100 @@
             ],
             "description": "Only an explicit false turns off certificate verification on ldaps."
           },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case.",
+            "x-checked-in-code": "api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)"
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL's credentials: an authorization identity (dn:..., u:...),\nsent as written. Absent is no credentials at all. Ignored by simple.",
+            "x-passthrough": true
+          },
+          "caPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)"
+          },
+          "clientCertificatePem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate, PEM, its chain after it. Needs clientKeyPem.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate's private key, PEM. Never echoed or logged.",
+            "x-checked-in-code": "api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPassphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The private key's passphrase, if it is encrypted. Never echoed."
+          },
+          "clientPkcs12": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate and key as one PKCS#12 file, in base64.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)"
+          },
+          "clientPkcs12Passphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PKCS#12 file's passphrase. Never echoed."
+          },
           "dn": {
             "anyOf": [
               {
@@ -8735,7 +9782,7 @@
             "x-checked-in-code": "api/ldap_client.js: at least one attribute (ELDAPNOATTRIBUTES)"
           }
         },
-        "description": "An add (RFC 4511 section 4.7)."
+        "description": "A one-shot add."
       },
       "Ldap.Answer": {
         "type": "object",
@@ -8785,6 +9832,14 @@
           },
           "timing": {
             "$ref": "#/components/schemas/Ldap.Timing"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/Ldap.TlsReport",
+            "description": "ldaps only."
+          },
+          "session": {
+            "$ref": "#/components/schemas/Ldap.SessionView",
+            "description": "On a session's operation: the session, as it is after it."
           },
           "request": {
             "type": "object",
@@ -8843,6 +9898,14 @@
           "result"
         ],
         "properties": {
+          "mechanism": {
+            "type": "string",
+            "enum": [
+              "simple",
+              "EXTERNAL"
+            ],
+            "description": "simple or EXTERNAL. An api from before sessions omits it."
+          },
           "dn": {
             "type": "string"
           },
@@ -8862,9 +9925,56 @@
                 "type": "null"
               }
             ]
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL only: the authzId sent, or null when none was."
           }
         },
         "description": "The bind that preceded the operation. The password is never echoed."
+      },
+      "Ldap.CertificateSummary": {
+        "type": "object",
+        "required": [
+          "subject",
+          "issuer",
+          "serialNumber",
+          "validFrom",
+          "validTo",
+          "fingerprint256",
+          "subjectAltName"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "serialNumber": {
+            "type": "string"
+          },
+          "validFrom": {
+            "type": "string"
+          },
+          "validTo": {
+            "type": "string"
+          },
+          "fingerprint256": {
+            "type": "string"
+          },
+          "subjectAltName": {
+            "type": "string"
+          }
+        },
+        "description": "A certificate, as a reader checks one."
       },
       "Ldap.Change": {
         "type": "object",
@@ -8900,6 +10010,99 @@
           }
         },
         "description": "One change of a modify."
+      },
+      "Ldap.ClientCertificate": {
+        "type": "object",
+        "required": [
+          "subject",
+          "issuer",
+          "serialNumber",
+          "validFrom",
+          "validTo",
+          "fingerprint256",
+          "subjectAltName",
+          "source",
+          "note"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "serialNumber": {
+            "type": "string"
+          },
+          "validFrom": {
+            "type": "string"
+          },
+          "validTo": {
+            "type": "string"
+          },
+          "fingerprint256": {
+            "type": "string"
+          },
+          "subjectAltName": {
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pem",
+                  "pkcs12"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "pem or pkcs12."
+          },
+          "note": {
+            "type": "string",
+            "description": "That a TLS client sends one only when asked, and is not told."
+          }
+        },
+        "description": "The client certificate this end was configured to present."
+      },
+      "Ldap.CompareFields": {
+        "type": "object",
+        "properties": {
+          "dn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The DN of the entry.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: dn and attribute are both required (ELDAPNODN)"
+          },
+          "attribute": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The attribute compared.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: dn and attribute are both required (ELDAPNODN)"
+          },
+          "value": {
+            "description": "The value it is compared against.",
+            "x-passthrough": true
+          }
+        },
+        "description": "A compare (RFC 4511 section 4.10)."
       },
       "Ldap.CompareRequest": {
         "type": "object",
@@ -8951,6 +10154,100 @@
             ],
             "description": "Only an explicit false turns off certificate verification on ldaps."
           },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case.",
+            "x-checked-in-code": "api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)"
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL's credentials: an authorization identity (dn:..., u:...),\nsent as written. Absent is no credentials at all. Ignored by simple.",
+            "x-passthrough": true
+          },
+          "caPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)"
+          },
+          "clientCertificatePem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate, PEM, its chain after it. Needs clientKeyPem.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate's private key, PEM. Never echoed or logged.",
+            "x-checked-in-code": "api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPassphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The private key's passphrase, if it is encrypted. Never echoed."
+          },
+          "clientPkcs12": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate and key as one PKCS#12 file, in base64.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)"
+          },
+          "clientPkcs12Passphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PKCS#12 file's passphrase. Never echoed."
+          },
           "dn": {
             "anyOf": [
               {
@@ -8982,7 +10279,7 @@
             "x-passthrough": true
           }
         },
-        "description": "A compare (RFC 4511 section 4.10)."
+        "description": "A one-shot compare."
       },
       "Ldap.Connection": {
         "type": "object",
@@ -9033,9 +10330,122 @@
               }
             ],
             "description": "Only an explicit false turns off certificate verification on ldaps."
+          },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case.",
+            "x-checked-in-code": "api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)"
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL's credentials: an authorization identity (dn:..., u:...),\nsent as written. Absent is no credentials at all. Ignored by simple.",
+            "x-passthrough": true
+          },
+          "caPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)"
+          },
+          "clientCertificatePem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate, PEM, its chain after it. Needs clientKeyPem.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate's private key, PEM. Never echoed or logged.",
+            "x-checked-in-code": "api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPassphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The private key's passphrase, if it is encrypted. Never echoed."
+          },
+          "clientPkcs12": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate and key as one PKCS#12 file, in base64.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)"
+          },
+          "clientPkcs12Passphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PKCS#12 file's passphrase. Never echoed."
           }
         },
         "description": "The connection and the simple bind every operation starts with."
+      },
+      "Ldap.DeleteFields": {
+        "type": "object",
+        "properties": {
+          "dn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The DN of the entry to remove.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: an empty DN is refused (ELDAPNODN)"
+          }
+        },
+        "description": "A delete (RFC 4511 section 4.8)."
       },
       "Ldap.DeleteRequest": {
         "type": "object",
@@ -9087,6 +10497,100 @@
             ],
             "description": "Only an explicit false turns off certificate verification on ldaps."
           },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case.",
+            "x-checked-in-code": "api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)"
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL's credentials: an authorization identity (dn:..., u:...),\nsent as written. Absent is no credentials at all. Ignored by simple.",
+            "x-passthrough": true
+          },
+          "caPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)"
+          },
+          "clientCertificatePem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate, PEM, its chain after it. Needs clientKeyPem.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate's private key, PEM. Never echoed or logged.",
+            "x-checked-in-code": "api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPassphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The private key's passphrase, if it is encrypted. Never echoed."
+          },
+          "clientPkcs12": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate and key as one PKCS#12 file, in base64.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)"
+          },
+          "clientPkcs12Passphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PKCS#12 file's passphrase. Never echoed."
+          },
           "dn": {
             "anyOf": [
               {
@@ -9101,7 +10605,7 @@
             "x-checked-in-code": "api/ldap_client.js: an empty DN is refused (ELDAPNODN)"
           }
         },
-        "description": "A delete (RFC 4511 section 4.8)."
+        "description": "A one-shot delete."
       },
       "Ldap.Entry": {
         "type": "object",
@@ -9217,7 +10721,23 @@
             "type": "array",
             "items": {
               "type": "string"
+            },
+            "description": "[\"EXTERNAL\"]; [] from an api before sessions."
+          },
+          "bindMechanisms": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
+          },
+          "clientCertificates": {
+            "type": "boolean"
+          },
+          "customCa": {
+            "type": "boolean"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Ldap.SessionLimits"
           },
           "limits": {
             "type": "object",
@@ -9248,6 +10768,50 @@
           }
         },
         "description": "What the LDAP client will and will not do."
+      },
+      "Ldap.ModifyDnFields": {
+        "type": "object",
+        "properties": {
+          "dn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The DN of the entry to rename.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: dn and newRdn are both required (ELDAPNODN)"
+          },
+          "newRdn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its new relative DN.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: dn and newRdn are both required (ELDAPNODN)"
+          },
+          "newSuperior": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A new parent DN, to move the entry as well.",
+            "x-passthrough": true
+          }
+        },
+        "description": "A modifyDN (RFC 4511 section 4.9): a rename, or a move as well."
       },
       "Ldap.ModifyDnRequest": {
         "type": "object",
@@ -9299,6 +10863,100 @@
             ],
             "description": "Only an explicit false turns off certificate verification on ldaps."
           },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case.",
+            "x-checked-in-code": "api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)"
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL's credentials: an authorization identity (dn:..., u:...),\nsent as written. Absent is no credentials at all. Ignored by simple.",
+            "x-passthrough": true
+          },
+          "caPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)"
+          },
+          "clientCertificatePem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate, PEM, its chain after it. Needs clientKeyPem.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate's private key, PEM. Never echoed or logged.",
+            "x-checked-in-code": "api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPassphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The private key's passphrase, if it is encrypted. Never echoed."
+          },
+          "clientPkcs12": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate and key as one PKCS#12 file, in base64.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)"
+          },
+          "clientPkcs12Passphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PKCS#12 file's passphrase. Never echoed."
+          },
           "dn": {
             "anyOf": [
               {
@@ -9338,7 +10996,31 @@
             "x-passthrough": true
           }
         },
-        "description": "A modifyDN (RFC 4511 section 4.9): a rename, or a move as well."
+        "description": "A one-shot modifyDN."
+      },
+      "Ldap.ModifyFields": {
+        "type": "object",
+        "properties": {
+          "dn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The DN of the entry to change.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: an empty DN is refused (ELDAPNODN)"
+          },
+          "changes": {
+            "description": "The changes, applied in order.",
+            "x-passthrough": true,
+            "x-checked-in-code": "api/ldap_client.js: at least one (ELDAPNOCHANGES); each is checked as Change says"
+          }
+        },
+        "description": "A modify (RFC 4511 section 4.6), which is also how membership changes."
       },
       "Ldap.ModifyRequest": {
         "type": "object",
@@ -9390,6 +11072,100 @@
             ],
             "description": "Only an explicit false turns off certificate verification on ldaps."
           },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case.",
+            "x-checked-in-code": "api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)"
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL's credentials: an authorization identity (dn:..., u:...),\nsent as written. Absent is no credentials at all. Ignored by simple.",
+            "x-passthrough": true
+          },
+          "caPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)"
+          },
+          "clientCertificatePem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate, PEM, its chain after it. Needs clientKeyPem.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate's private key, PEM. Never echoed or logged.",
+            "x-checked-in-code": "api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPassphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The private key's passphrase, if it is encrypted. Never echoed."
+          },
+          "clientPkcs12": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate and key as one PKCS#12 file, in base64.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)"
+          },
+          "clientPkcs12Passphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PKCS#12 file's passphrase. Never echoed."
+          },
           "dn": {
             "anyOf": [
               {
@@ -9409,7 +11185,7 @@
             "x-checked-in-code": "api/ldap_client.js: at least one (ELDAPNOCHANGES); each is checked as Change says"
           }
         },
-        "description": "A modify (RFC 4511 section 4.6), which is also how membership changes."
+        "description": "A one-shot modify."
       },
       "Ldap.ResultCode": {
         "type": "object",
@@ -9435,56 +11211,9 @@
         },
         "description": "An LDAP result code, with ldapjs's name for it."
       },
-      "Ldap.SearchRequest": {
+      "Ldap.SearchFields": {
         "type": "object",
-        "required": [
-          "url"
-        ],
         "properties": {
-          "url": {
-            "type": "string",
-            "minLength": 1,
-            "description": "ldap:// or ldaps:// URL of the directory server.",
-            "x-checked-in-code": "api/ldap_client.js: the scheme is ldap or ldaps (ELDAPBADURL), the port is in ldapAllowedPorts (ELDAPPORTNOTALLOWED), the address passes the address policy (EBLOCKEDADDRESS)",
-            "x-refusal": {
-              "message": "url is required, and must be an ldap:// or ldaps:// URL naming the directory server."
-            }
-          },
-          "bindDn": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The bind DN. Absent, null or empty is an anonymous bind.",
-            "x-passthrough": true
-          },
-          "password": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The simple-bind password. Never echoed; its length is.",
-            "x-passthrough": true
-          },
-          "rejectUnauthorized": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Only an explicit false turns off certificate verification on ldaps."
-          },
           "baseDn": {
             "anyOf": [
               {
@@ -9552,6 +11281,546 @@
           }
         },
         "description": "A search (RFC 4511 section 4.5)."
+      },
+      "Ldap.SearchRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "ldap:// or ldaps:// URL of the directory server.",
+            "x-checked-in-code": "api/ldap_client.js: the scheme is ldap or ldaps (ELDAPBADURL), the port is in ldapAllowedPorts (ELDAPPORTNOTALLOWED), the address passes the address policy (EBLOCKEDADDRESS)",
+            "x-refusal": {
+              "message": "url is required, and must be an ldap:// or ldaps:// URL naming the directory server."
+            }
+          },
+          "bindDn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The bind DN. Absent, null or empty is an anonymous bind.",
+            "x-passthrough": true
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The simple-bind password. Never echoed; its length is.",
+            "x-passthrough": true
+          },
+          "rejectUnauthorized": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only an explicit false turns off certificate verification on ldaps."
+          },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "simple (absent) or EXTERNAL (RFC 4513 section 5.2.1.2), any case.",
+            "x-checked-in-code": "api/ldap_client.js: simple or EXTERNAL, compared case-insensitively (ELDAPBADMECHANISM)"
+          },
+          "authzId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EXTERNAL's credentials: an authorization identity (dn:..., u:...),\nsent as written. Absent is no credentials at all. Ignored by simple.",
+            "x-passthrough": true
+          },
+          "caPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trust anchors, PEM, for ldaps. Given, they REPLACE the platform's.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, at most 65536 characters, loads as a CA (ELDAPTLSMATERIAL)"
+          },
+          "clientCertificatePem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate, PEM, its chain after it. Needs clientKeyPem.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, with clientKeyPem and not with clientPkcs12, at most 65536 characters, loads with its key (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate's private key, PEM. Never echoed or logged.",
+            "x-checked-in-code": "api/ldap_client.js: with clientCertificatePem (ELDAPTLSMATERIAL)"
+          },
+          "clientKeyPassphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The private key's passphrase, if it is encrypted. Never echoed."
+          },
+          "clientPkcs12": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client certificate and key as one PKCS#12 file, in base64.",
+            "x-checked-in-code": "api/ldap_client.js: ldaps only, base64, not with the PEM pair, loads with its passphrase (ELDAPTLSMATERIAL)"
+          },
+          "clientPkcs12Passphrase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The PKCS#12 file's passphrase. Never echoed."
+          },
+          "baseDn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The search base. Empty is the root DSE.",
+            "x-passthrough": true
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "base, one or sub, any case. Absent is sub.",
+            "x-checked-in-code": "api/ldap_client.js: base, one or sub, compared case-insensitively (ELDAPBADSCOPE)"
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An RFC 4515 filter, sent as written. Absent is (objectClass=*).",
+            "x-passthrough": true
+          },
+          "attributes": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The attributes to return. Empty is all user attributes.",
+            "x-passthrough": true
+          },
+          "sizeLimit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The client's own cap on entries, below ldapMaxEntries.",
+            "x-checked-in-code": "api/ldap_client.js: parsed as an integer; anything not a positive integer means ldapMaxEntries"
+          }
+        },
+        "description": "A one-shot search."
+      },
+      "Ldap.SessionClosed": {
+        "type": "object",
+        "required": [
+          "operation",
+          "ok",
+          "unbind",
+          "session",
+          "target",
+          "timing"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "unbind"
+            ]
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "unbind": {
+            "$ref": "#/components/schemas/Ldap.UnbindReport"
+          },
+          "session": {
+            "$ref": "#/components/schemas/Ldap.SessionView"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Ldap.Target"
+          },
+          "timing": {
+            "type": "object",
+            "properties": {
+              "totalMs": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "totalMs"
+            ]
+          }
+        },
+        "description": "Unbind / Disconnect."
+      },
+      "Ldap.SessionFailure": {
+        "type": "object",
+        "required": [
+          "error",
+          "code"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/Ldap.SessionView"
+          }
+        },
+        "description": "A session refusal: no such session (404), not its secret (401), an\noperation already running (409), or closed — by the directory, an idle\nor lifetime expiry — which is said once (410)."
+      },
+      "Ldap.SessionLimits": {
+        "type": "object",
+        "required": [
+          "available",
+          "maxSessions",
+          "maxPerCaller",
+          "idleMs",
+          "lifetimeMs",
+          "operationLimitMs"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "maxSessions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxPerCaller": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "idleMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lifetimeMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operationLimitMs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "description": "What the sessions will hold."
+      },
+      "Ldap.SessionOpened": {
+        "type": "object",
+        "required": [
+          "operation",
+          "ok",
+          "result",
+          "diagnosticMessage",
+          "session",
+          "target",
+          "bind",
+          "timing"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "bind"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ldap.ResultCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diagnosticMessage": {
+            "type": "string"
+          },
+          "stoppedAt": {
+            "type": "string",
+            "enum": [
+              "bind"
+            ]
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ldap.SessionOpenedView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/Ldap.Target"
+          },
+          "bind": {
+            "$ref": "#/components/schemas/Ldap.BindReport"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Ldap.Timing"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/Ldap.TlsReport"
+          }
+        },
+        "description": "Connect + Bind. `session` is null when the directory refused the bind:\na refused bind leaves the connection anonymous, so none is kept."
+      },
+      "Ldap.SessionOpenedView": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "openedAt",
+          "operations",
+          "boundAs",
+          "secret"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "busy",
+              "closed"
+            ],
+            "description": "open, busy (an operation is running), or closed."
+          },
+          "openedAt": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": "string"
+          },
+          "idleExpiresAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "operations": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "boundAs": {
+            "type": "string",
+            "description": "Who the connection is bound as, in one line."
+          },
+          "closedBy": {
+            "type": "string",
+            "description": "When closed: client, server, idle-timeout, lifetime or\noperation-timeout."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "closedAt": {
+            "type": "string"
+          },
+          "lifetimeMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "secret": {
+            "type": "string"
+          }
+        },
+        "description": "A session just opened: its view, and the secret every later call on it\npresents as `Authorization: Bearer`. Handed back once."
+      },
+      "Ldap.SessionStatus": {
+        "type": "object",
+        "required": [
+          "ok",
+          "session",
+          "target",
+          "bind"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/Ldap.SessionView"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Ldap.Target"
+          },
+          "bind": {
+            "$ref": "#/components/schemas/Ldap.BindReport"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/Ldap.TlsReport"
+          }
+        },
+        "description": "What a session's connection is now."
+      },
+      "Ldap.SessionView": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "openedAt",
+          "operations",
+          "boundAs"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "busy",
+              "closed"
+            ],
+            "description": "open, busy (an operation is running), or closed."
+          },
+          "openedAt": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": "string"
+          },
+          "idleExpiresAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "operations": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "boundAs": {
+            "type": "string",
+            "description": "Who the connection is bound as, in one line."
+          },
+          "closedBy": {
+            "type": "string",
+            "description": "When closed: client, server, idle-timeout, lifetime or\noperation-timeout."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "closedAt": {
+            "type": "string"
+          },
+          "lifetimeMs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "description": "A session as its page sees it. Never the secret, except on open."
       },
       "Ldap.Target": {
         "type": "object",
@@ -9622,6 +11891,123 @@
           }
         },
         "description": "Split rather than summed: a slow connect is the network, a slow bind is\nthe directory deciding."
+      },
+      "Ldap.TlsReport": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "cipher",
+          "verifyServer",
+          "customCa",
+          "authorized",
+          "authorizationError",
+          "serverCertificate",
+          "clientCertificate"
+        ],
+        "properties": {
+          "protocol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cipher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verifyServer": {
+            "type": "boolean"
+          },
+          "customCa": {
+            "type": "boolean"
+          },
+          "authorized": {
+            "type": "boolean"
+          },
+          "authorizationError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "serverCertificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ldap.CertificateSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "clientCertificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ldap.ClientCertificate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "description": "What the TLS handshake of an ldaps connection produced."
+      },
+      "Ldap.UnbindReport": {
+        "type": "object",
+        "required": [
+          "unbindSent",
+          "closedAfterUnbind",
+          "socketClosed",
+          "closedBy",
+          "ms"
+        ],
+        "properties": {
+          "unbindSent": {
+            "type": "boolean",
+            "description": "The UnbindRequest was written (RFC 4511 section 4.3)."
+          },
+          "closedAfterUnbind": {
+            "type": "boolean",
+            "description": "The directory closed its end in answer, within a second."
+          },
+          "socketClosed": {
+            "type": "boolean"
+          },
+          "closedBy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "client",
+                  "server"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "description": "What the unbind did."
       },
       "ModelRefusal": {
         "type": "object",

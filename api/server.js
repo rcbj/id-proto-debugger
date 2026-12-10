@@ -3140,9 +3140,13 @@ app.get('/krb5/limits', model.route('krb5Limits'), function (req, res) {
 });
 
 // ---------------------------------------------------------------------------
-// LDAP. Seven operations and a limits document, all of them thin: everything
-// that is protocol, policy or timing is in api/ldap_client.js, and what is here
-// is the HTTP shape and the status code.
+// LDAP. Seven one-shot operations, a limits document, and SESSIONS — one
+// connection held open across requests (POST /ldap/session, then the six
+// non-bind operations under /ldap/session/:id, then DELETE to unbind). All of
+// them thin: everything that is protocol, policy or timing is in
+// api/ldap_client.js, a session's state and bounds are in
+// api/ldap_sessions.js, and what is here is the HTTP shape and the status
+// code.
 //
 // LDAP is BER over a TCP socket (RFC 4511), so the browser cannot speak it at
 // all — no fetch, no XHR, no WebSocket produces an LDAPMessage. That is the
@@ -3203,12 +3207,19 @@ const ldap = ldapClient.createLdapClient(appconfig, guard, log);
 
 // Refusals this service made itself. Everything else that rejects is a network
 // failure. Listed rather than pattern-matched on the prefix, so that adding a
-// code forces a decision about which of the two it is.
-const LDAP_REFUSED_BY_POLICY = [
-  'ELDAPBADURL', 'ELDAPPORTNOTALLOWED', 'EBLOCKEDADDRESS', 'ELDAPNODN',
-  'ELDAPNOATTRIBUTES', 'ELDAPNOCHANGES', 'ELDAPBADCHANGE', 'ELDAPBADSCOPE',
-  'ELDAPREFUSED'
-];
+// code forces a decision about which of the two it is — once, in
+// ldap_client.js, whose list the sessions below read as well.
+const LDAP_REFUSED_BY_POLICY = ldapClient.REFUSED_BY_POLICY;
+
+// LDAP sessions: a connection held open across requests, bound once and
+// driven by the page that opened it (POST /ldap/session and the routes
+// below it). Every guard is ldap_client.js's — the session opens its
+// connection with the same openConnection() and runs the same prepared
+// operations — and what is new (the secret, one operation at a time, the
+// caps, the idle and absolute timeouts, a dropped connection noticed) is
+// argued at the top of api/ldap_sessions.js.
+const ldapSessions = require('./ldap_sessions.js')
+  .createLdapSessions(appconfig, ldap, log);
 
 /**
  * Run one LDAP operation and answer on every path.
@@ -3315,6 +3326,103 @@ app.post('/ldap/compare', model.route('ldapCompare'), function (req, res) {
 });
 
 /**
+ * Answer a session call. ldap_sessions.js decides the status (it has no
+ * express); this only sends it, and logs a refusal the way
+ * runLdapOperation() logs one.
+ */
+function sendLdapSession(label, res, out) {
+  log.debug('Entering sendLdapSession(). ' + label + ' -> ' + out.status);
+  if (out.status !== STATUS_200) {
+    log.warn(label + ' answered ' + out.status + ' [' +
+             ((out.body && out.body.code) || 'no code') + ']: ' +
+             (out.body && out.body.error));
+  }
+  log.debug('Leaving sendLdapSession().');
+  return res.status(out.status).json(out.body);
+}
+
+/**
+ * The no-answer branch of a session call. ldap_sessions.js answers every
+ * path it knows about; this is the one it does not, and it must answer too.
+ */
+function ldapSessionFault(label, res, error) {
+  log.debug('Entering ldapSessionFault(). ' + label);
+  log.error(label + ' failed unexpectedly: ' +
+            ((error && error.stack) || error));
+  log.debug('Leaving ldapSessionFault().');
+  return res.status(502).json({
+    error: (error && error.message) ? error.message : String(error),
+    code: (error && error.code) || null });
+}
+
+/**
+ * Connect + Bind, and keep the connection: an LDAP session.
+ */
+app.post('/ldap/session', model.route('ldapSessionOpen'),
+         function (req, res) {
+  log.debug('Entering POST /ldap/session.');
+  ldapSessions.open(req.body || {}, req.ip).then(function (out) {
+    log.debug('Leaving POST /ldap/session. status=' + out.status);
+    return sendLdapSession('POST /ldap/session', res, out);
+  }).catch(function (error) {
+    log.debug('Leaving POST /ldap/session. Fault.');
+    return ldapSessionFault('POST /ldap/session', res, error);
+  });
+});
+
+/**
+ * What a session's connection is now.
+ */
+app.get('/ldap/session/:id', model.route('ldapSessionStatus'),
+        function (req, res) {
+  log.debug('Entering GET /ldap/session/:id.');
+  const out = ldapSessions.status(req.params.id,
+                                  req.get('Authorization'));
+  log.debug('Leaving GET /ldap/session/:id. status=' + out.status);
+  return sendLdapSession('GET /ldap/session/:id', res, out);
+});
+
+/**
+ * Unbind (RFC 4511 section 4.3) and close a session's connection.
+ */
+app.delete('/ldap/session/:id', model.route('ldapSessionClose'),
+           function (req, res) {
+  log.debug('Entering DELETE /ldap/session/:id.');
+  ldapSessions.close(req.params.id, req.get('Authorization'))
+    .then(function (out) {
+      log.debug('Leaving DELETE /ldap/session/:id. status=' + out.status);
+      return sendLdapSession('DELETE /ldap/session/:id', res, out);
+    }).catch(function (error) {
+      log.debug('Leaving DELETE /ldap/session/:id. Fault.');
+      return ldapSessionFault('DELETE /ldap/session/:id', res, error);
+    });
+});
+
+// The six operations on a session's connection. The path segment is the
+// one-shot route's, so a page switches mode by switching the prefix; the
+// second name is the one ldap_client.js's prepare() takes.
+[['search', 'search', 'ldapSessionSearch'],
+ ['add', 'add', 'ldapSessionAdd'],
+ ['delete', 'delete', 'ldapSessionDelete'],
+ ['modify', 'modify', 'ldapSessionModify'],
+ ['modifydn', 'modifyDN', 'ldapSessionModifyDn'],
+ ['compare', 'compare', 'ldapSessionCompare']].forEach(function (route) {
+  const label = 'POST /ldap/session/:id/' + route[0];
+  app.post('/ldap/session/:id/' + route[0], model.route(route[2]),
+           function (req, res) {
+    log.debug('Entering ' + label + '.');
+    ldapSessions.run(req.params.id, req.get('Authorization'), route[1],
+                     req.body || {}).then(function (out) {
+      log.debug('Leaving ' + label + '. status=' + out.status);
+      return sendLdapSession(label, res, out);
+    }).catch(function (error) {
+      log.debug('Leaving ' + label + '. Fault.');
+      return ldapSessionFault(label, res, error);
+    });
+  });
+});
+
+/**
  * What the LDAP client will and will not do, so the page can say so before a
  * call fails — the same reason GET /krb5/limits exists. It is also how the page
  * tells an older api from a broken one: a build without LDAP answers 404 here,
@@ -3337,7 +3445,18 @@ app.get('/ldap/limits', model.route('ldapLimits'),
     // directory chose.
     followsReferrals: false,
     startTls: false,
-    saslMechanisms: [],
+    // SASL EXTERNAL (RFC 4513 section 5.2.1.2), the identity being the TLS
+    // client certificate. It was `[]` until sessions came; an older api
+    // still answers that, which is how the page knows not to offer it.
+    saslMechanisms: ldap.bindMechanisms.filter(function (one) {
+      return one !== 'simple';
+    }),
+    bindMechanisms: ldap.bindMechanisms,
+    // A client certificate (PEM, or PKCS#12) and trust anchors of the
+    // caller's own, for an ldaps: connection.
+    clientCertificates: true,
+    customCa: true,
+    sessions: ldapSessions.limits,
     limits: ldap.limits
   });
 });

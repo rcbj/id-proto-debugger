@@ -923,6 +923,102 @@ async function theEntryPaneShowsWhatTheShorthandSends(driver) {
 }
 
 // ---------------------------------------------------------------------------
+// 8b. Session mode: Connect + Bind once, operate on that connection, then
+// Unbind / Disconnect — each a step with a result of its own.
+//
+// RFC 4511 section 4.2 puts the bind on the CONNECTION, and one-shot mode
+// hides that. What is asserted is what a reader relies on: the connect step
+// reports the bind and the connection it made, an operation after it goes to
+// /ldap/session/<id>/<op> and SAYS which connection it ran on, the session's
+// secret is never shown and never stored, and the unbind step reports that it
+// sent the UnbindRequest and the socket closed. The mode is put back to
+// one-shot at the end, so the sections after this one are unchanged.
+// ---------------------------------------------------------------------------
+async function sessionModeKeepsOneConnection(driver) {
+  log.debug("Entering sessionModeKeepsOneConnection().");
+  log.info("=== Session mode ===");
+  await click(driver, "ldap_mode_session");
+  await clearText(driver, "ldap_connect_result");
+  const connected = await operate(driver, "btn_ldap_connect",
+    "ldap_bind_status", /Connected|refused|HTTP/,
+    "Connect + Bind produced no status");
+  assert.ok(/Connected and bound as/.test(connected),
+    "Connect + Bind should have opened a session. Got: " +
+    JSON.stringify(connected));
+  const result = await waitForText(driver, "ldap_connect_result",
+    /Result:/, 10000, "Connect + Bind reported no result");
+  assert.ok(/Target:/.test(result) && /Bind: +simple/.test(result) &&
+            /Result: +0 \(success\)/.test(result) && /Timing:/.test(result),
+    "the connect step reports the target, the bind, its result and its " +
+    "timing on their own. Got: " + JSON.stringify(result));
+  const status = await waitForText(driver, "ldap_session_status",
+    /Connected to/, 10000, "the session status line was never drawn");
+  assert.ok(status.indexOf(bindDn) !== -1 && /since/.test(status),
+    "the status says who the connection is bound as, and since when. Got: " +
+    JSON.stringify(status));
+
+  await setField(driver, "ldap_search_base", baseDn);
+  await setField(driver, "ldap_search_scope", "base");
+  await setField(driver, "ldap_search_filter", "(objectClass=*)");
+  const searched = await operate(driver, "btn_ldap_search",
+    "ldap_search_status", /succeeded|refused|HTTP|Session/,
+    "a search on the session produced no status");
+  assert.ok(/succeeded/.test(searched),
+    "a search on the session should have succeeded. Got: " +
+    JSON.stringify(searched));
+  const request = await valueOf(driver, "ldap_request_json");
+  assert.ok(/POST .*\/ldap\/session\/[0-9a-f]{32}\/search/.test(request),
+    "an operation in session mode goes to the session. Got: " +
+    JSON.stringify(request.slice(0, 200)));
+  assert.ok(/Authorization: Bearer \(the session secret/.test(request),
+    "and presents the secret, which the Exchange pane does not show. Got: " +
+    JSON.stringify(request.slice(0, 300)));
+  assert.ok(request.indexOf(password) === -1 && !/"url"/.test(request),
+    "a session's operation carries no connection members at all.");
+  const ranOn = await waitForText(driver, "ldap_result_connection",
+    /session/, 10000, "the result did not say which connection it ran on");
+  assert.ok(/Ran on session [0-9a-f]{8}/.test(ranOn), ranOn);
+
+  // The secret lives in a variable of the bundle and nowhere else: no key
+  // of localStorage names a session, and no stored value holds the id.
+  const id = /\/ldap\/session\/([0-9a-f]{32})\//.exec(request)[1];
+  const stored = await driver.executeScript(
+    "var out = {};" +
+    "for (var i = 0; i < localStorage.length; i++) {" +
+    "  var k = localStorage.key(i); out[k] = localStorage.getItem(k);" +
+    "}" +
+    "return out;");
+  Object.keys(stored).forEach(function (k) {
+    assert.ok(!/session|secret|key_pem|passphrase|pkcs12/i.test(k),
+      "nothing about a session or a key is stored: " + k);
+    if (k !== "ldap_operation_history") {
+      assert.ok(String(stored[k]).indexOf(id) === -1,
+        "the session is not remembered under " + k);
+    }
+  });
+  const response = await valueOf(driver, "ldap_response_json");
+  assert.ok(!/"secret": "[A-Za-z0-9_-]{20,}"/.test(response),
+    "the secret is not shown in the answer either");
+
+  await clearText(driver, "ldap_disconnect_result");
+  await click(driver, "btn_ldap_disconnect");
+  const unbound = await waitForText(driver, "ldap_disconnect_result",
+    /Unbind sent|HTTP/, 20000, "Unbind / Disconnect reported nothing");
+  assert.ok(/Unbind sent: +yes/.test(unbound) &&
+            /Socket closed: +yes/.test(unbound),
+    "the unbind step reports the UnbindRequest and the socket. Got: " +
+    JSON.stringify(unbound));
+  await waitForText(driver, "ldap_session_state", /Not connected/, 10000,
+    "the page still shows a session after it was closed");
+
+  await click(driver, "ldap_mode_oneshot");
+  await setField(driver, "ldap_search_scope", "sub");
+  log.info("[session] Connect + Bind, a search on the connection, then " +
+           "Unbind / Disconnect, each reported on its own.");
+  log.debug("Leaving sessionModeKeepsOneConnection().");
+}
+
+// ---------------------------------------------------------------------------
 // 9. Every `ldap-` class the page uses is defined in a sheet it actually loads.
 //
 // The same check tests/navigation.js makes for the pages it walks, repeated
@@ -1059,6 +1155,7 @@ async function test() {
     await aRefusalIsShownAsAResultAndLogged(driver);
     await theEntriesAreDeletedAndTheMemberDangles(driver);
     await theEntryPaneShowsWhatTheShorthandSends(driver);
+    await sessionModeKeepsOneConnection(driver);
     await everyStyleClassIsDefined(driver);
     await theConsoleIsClean(driver);
     log.info("Test completed successfully.");

@@ -97,7 +97,7 @@ Two identities are skipped:
 
 ## The api
 
-Eight endpoints, all thin: everything protocol, policy or timing is in `api/ldap_client.js`.
+Eight one-shot endpoints and eight more for **sessions**, all thin: everything protocol, policy or timing is in `api/ldap_client.js`, and a session's state and bounds are in `api/ldap_sessions.js`.
 
 | | |
 |---|---|
@@ -109,6 +109,37 @@ Eight endpoints, all thin: everything protocol, policy or timing is in `api/ldap
 | `POST /ldap/modifydn` | rename or move |
 | `POST /ldap/compare` | an attribute value, without reading the entry |
 | `GET /ldap/limits` | what this service will and will not do |
+| `POST /ldap/session` | **Connect + Bind**, and keep the connection: answers the bind's result and a session id and secret |
+| `GET /ldap/session/{id}` | what that connection is now |
+| `POST /ldap/session/{id}/search` (`add`, `delete`, `modify`, `modifydn`, `compare`) | the same six operations, on that connection, as whoever it is bound as |
+| `DELETE /ldap/session/{id}` | **Unbind / Disconnect**: the UnbindRequest, then the socket closed |
+
+Every one-shot endpoint and `POST /ldap/session` take the same connection members: `url`, then `bindDn` and `password` for a simple bind, or `mechanism: "EXTERNAL"` with an optional `authzId`, and on `ldaps:` `caPem`, `clientCertificatePem` + `clientKeyPem` (+ `clientKeyPassphrase`) or `clientPkcs12` (base64) + `clientPkcs12Passphrase`, and `rejectUnauthorized`.
+
+### Sessions: the bind belongs to the connection
+
+RFC 4511 section 4.2 puts the bind state on the **connection**: a bind is not an argument of the next search, it changes who the connection is, until another bind or an unbind. One-shot mode hides that — every operation connects, binds, runs and unbinds — which is convenient and teaches the wrong model. A session shows it: Connect + Bind is one step with its own result (the target, the TLS handshake, the bind, its result code and timing), the operations after it run on that socket without binding again, and Unbind / Disconnect is a step with its own result (the UnbindRequest sent, the socket closed, by which end).
+
+A session is the first state this api holds for a caller that is a **socket** rather than a row, in a service many browsers share, so it is bounded from the start:
+
+* **The id is 128 random bits and the secret 256**, and the secret is presented as `Authorization: Bearer <secret>` on every later call, compared in constant time. The id alone is worth nothing; another session's secret is a **401**. The page holds the secret in a variable and nowhere else.
+* **One operation at a time per connection.** A second operation, or an unbind, while one is running is refused with **409** rather than interleaved — LDAP can multiplex message ids, but a debugger whose two answers arrive in either order is not showing anybody anything.
+* **Caps**, counted by the caller's address before the connection is opened, so a burst of opens in one tick cannot overshoot them: `ldapSessionMaxPerCaller` (default 5) and `ldapSessionMax` (default 50) — **400** `ELDAPSESSIONLIMIT`.
+* **An idle timeout and a lifetime that close the SOCKET**, not just the record: `ldapSessionIdleMs` (5 minutes) and `ldapSessionLifetimeMs` (30 minutes, used or not). An operation that never finishes is abandoned after `callTimeout` plus five seconds and the connection closed with it.
+* **A connection the directory drops** is noticed when ldapjs's socket closes, the session is retired, and the next step on it is told so — **410**, *the server closed the connection*, said once; after that the id is a 404.
+* **Every guard a one-shot call has applies**, because the session opens through the same code: the scheme, the address policy, the port allowlist, resolve-then-connect, the timeouts, the result caps, verification on by default.
+
+Sessions live in the api process's memory: an api restart closes them all, and a deployment that runs several api replicas behind a load balancer needs the caller pinned to one.
+
+### A client certificate, and SASL EXTERNAL
+
+On `ldaps:` the connection can present a **client certificate** in the TLS handshake — PEM (the chain after the leaf) with its key, or a PKCS#12 file — and trust a **CA of the caller's own**, which then *replaces* the platform's roots for that connection. Verification stays on by default. The material is validated before anything is dialled (`tls.createSecureContext`; a refusal is a **400** `ELDAPTLSMATERIAL`), it is never logged, never echoed in an answer, and never saved by the page — the key and passphrases are redacted from the Exchange pane, and nothing in the TLS section is written to `localStorage` or the history.
+
+The bind can then be **SASL EXTERNAL** (RFC 4513 section 5.2.1.2): no DN and no password are sent, and the directory binds the connection as whoever the certificate established. An optional **authzId** (`dn:...` or `u:...`, RFC 4422 appendix A) is sent as the mechanism's credentials, to ask for a *different* authorization identity; absent is different from empty, and an empty field sends none.
+
+ldapjs's client sends only the simple bind. The SASL BindRequest is the fork's own `SaslBindRequest` message with its encoder written (`SaslBindOut` in `api/ldap_client.js`), sent through the client's own `_send()` — so it is one more message on the connection the guards opened, with the client's own message ids and timeouts, rather than bytes written around it. The library is unmodified.
+
+**What the client cannot know.** A TLS client sends its certificate only if the server's CertificateRequest asks for one, and neither node nor OpenSSL tells it whether that happened, so the page reports the certificate as *configured* and says so. And under TLS 1.3 a server that rejects the certificate does so *after* the client considers the handshake finished, so it arrives as the connection closing before the bind is answered — reported as such (`ELDAPCONNECTIONCLOSED`), with that explanation, rather than as a bind failure.
 
 ### The three outcomes, and why collapsing them is the mistake to avoid
 
@@ -133,7 +164,7 @@ And the limits, which are the existing settings reused: `connectionTimeout` boun
 
 Both caps are needed and neither substitutes for the other: a million one-attribute entries fits inside a megabyte of values and is still a million objects to build, while a single entry carrying a `jpegPhoto` is one object and is still megabytes.
 
-Two more things it does not do, stated rather than left to be discovered and published on `GET /ldap/limits`: **it does not follow referrals** — chasing one means opening a connection to a URL the *directory* chose, which is a server-side request forgery with a specification citation attached, the same reason WS-Federation's `wreqptr` is never dereferenced — and there is **no StartTLS and no SASL**, simple bind only.
+Two more things it does not do, stated rather than left to be discovered and published on `GET /ldap/limits`: **it does not follow referrals** — chasing one means opening a connection to a URL the *directory* chose, which is a server-side request forgery with a specification citation attached, the same reason WS-Federation's `wreqptr` is never dereferenced — and there is **no StartTLS**. The one SASL mechanism is EXTERNAL; there is no DIGEST-MD5, GSSAPI or SCRAM.
 
 One implementation detail that is not optional: **the bind waits for the socket.** ldapjs's client is created not-yet-connected, and an operation issued before its `connect` event is either queued or, with `queueDisable`, refused immediately with result code 80 and the message "connection unavailable" — which looks exactly like a directory answering `other`. The first working version of `ldap_client.js` reported a healthy local server as a failed bind with a code that has nothing to do with credentials. Binding from inside the `connect` handler is what makes `queueDisable` safe rather than wrong. `reconnect` is off for a related reason: a silent retry turns an intermittent failure into a report that says everything worked.
 
@@ -141,7 +172,7 @@ One implementation detail that is not optional: **the bind waits for the socket.
 
 `client/public/ldap.html` + `client/src/ldap.js`, one page, five panes. The arrangement is the teaching rather than a menu:
 
-* **Connection** — the bind on its own. It is a distinct operation and the only one whose failure is about credentials, so it gets a button rather than being a side effect of the first search somebody runs. "My credentials are wrong" and "my filter is wrong" must never look alike.
+* **Connection** — the bind on its own. It is a distinct operation and the only one whose failure is about credentials, so it gets a button rather than being a side effect of the first search somebody runs. "My credentials are wrong" and "my filter is wrong" must never look alike. Here too are the **mode** (one-shot or session), the **bind mechanism** (simple or SASL EXTERNAL, with its authzId), the TLS section (CA, client certificate and key or PKCS#12, verification), and the session's own two steps, **Connect + Bind** and **Unbind / Disconnect**, each with its result drawn on its own and a status line saying who the connection is bound as, since when, how, and with which certificate. In session mode every pane below runs its operation on that connection, and the Exchange pane says which connection each answer came from; leaving the page closes it.
 * **Search** — the read half, with four presets that **fill the fields and then run**. Filling rather than running a hidden query is the point: the filter is the thing worth seeing. It draws its results **a page at a time** — see *Paging the results* below, which is display paging and not RFC 2696.
 * **Users / Groups** — the write half in the vocabulary of the objects. Each button composes into an Entry-pane operation and says which.
 * **Entry** — the same operations in the protocol's own vocabulary, against any DN. This is what the two panes above are shorthand for, and *Show as a raw operation* is the bridge between the two levels.
@@ -159,7 +190,7 @@ Its mirror image is the fourth search preset, and almost nobody guesses it: **th
 
 The Search pane draws **25 rows at a time** by default (10 / 25 / 50 / 100 / All, remembered like every other field on the page) with a bar above the table that says where you are — `‹ Prev`, `Page 2 of 3`, `Next ›` — and, always, how many entries are on screen out of how many **the search returned**.
 
-**This is display paging, applied in the browser to one answer. It is not the LDAP paged results control**, and the distinction is worth the paragraph because "paged" means RFC 2696 to anybody who has administered a directory. That control is a *conversation*: the client sends the control with a page size, the server returns that many entries plus a **cookie**, and the client sends the cookie back to ask for the next page. The cookie is state belonging to the **connection and the operation that issued it** — and `api/ldap_client.js` opens a connection per operation and closes it in a `finally` (see *What bounds it*), so by the time a second HTTP request could arrive there is nothing left to hand a cookie back to. Supporting it properly means giving the api a **session that outlives a request**: a live LDAP connection parked under an identifier, with an idle timeout, a cap on how many can be parked at once, and a way to close one when the browser tab that owned it goes away. That is a different change from this one, and a real one — it is the first piece of cross-request state this service would hold.
+**This is display paging, applied in the browser to one answer. It is not the LDAP paged results control**, and the distinction is worth the paragraph because "paged" means RFC 2696 to anybody who has administered a directory. That control is a *conversation*: the client sends the control with a page size, the server returns that many entries plus a **cookie**, and the client sends the cookie back to ask for the next page. The cookie is state belonging to the **connection and the operation that issued it** — and `api/ldap_client.js` opens a connection per operation and closes it in a `finally` (see *What bounds it*), so by the time a second HTTP request could arrive there is nothing left to hand a cookie back to. Supporting it properly needs a **session that outlives a request** — which the api now has (see *Sessions* above), with the idle timeout, the caps and the close on leaving the page this paragraph once listed as the price. The control itself is still not sent; on a session it could be, and that is the change left.
 
 What follows from paging in the browser is the **wording**, which is deliberate everywhere it appears and is the part to preserve if this is ever rewritten:
 
@@ -184,7 +215,8 @@ Nothing about the pager touches the wire: moving between pages issues no request
 | | |
 |---|---|
 | `tests/api_ldap.js` | the protocol, node only: the ten operations, the three outcomes, the scopes compared against each other, membership from both ends, the negatives, the api's own refusals, the auto-created user, a populated directory at 20 users / 10 groups, and the one fixture it leaves behind |
-| `tests/ldap_page.js` | the page, Selenium: the DNs it builds, the presets that fill the fields, the modify that is membership, what it remembers, the History's three states, and the `ldap-` stylesheet check |
+| `tests/api_ldap_session.js` | sessions, client certificates and SASL EXTERNAL, node only, against an in-process ldapjs directory over TLS asking for a certificate: one bind and two operations on one connection, two sessions in parallel, a second operation on a busy one (409), another caller's secret (401), the caps under a burst, idle and lifetime expiry closing the socket, the directory dropping the connection, the authzId, PKCS#12, and every guard |
+| `tests/ldap_page.js` | the page, Selenium: the DNs it builds, the presets that fill the fields, the modify that is membership, what it remembers, the History's three states, session mode's three steps, and the `ldap-` stylesheet check |
 
 Both create names **unique per run**. The mock's directory lives for the life of its process, so a fixed `uid=dave` is `entryAlreadyExists` on the second run — a test that only passes against a freshly started service is one nobody can re-run.
 

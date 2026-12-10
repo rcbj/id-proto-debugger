@@ -88,7 +88,122 @@
 
 const dns = require('dns');
 const net = require('net');
+const tls = require('tls');
 const ldap = require('ldapjs');
+// The fork's SASL bind request (#1047 in iya-sts, where the SERVER half was
+// written). It is the fork's own file, loaded through the package's path and
+// not copied: see saslBind() below for the one thing this file adds to it.
+const saslBindMessages = require('ldapjs/lib/messages/sasl_bind.js');
+const ldapErrors = require('ldapjs/lib/errors');
+
+// ---------------------------------------------------------------------------
+// SASL EXTERNAL (RFC 4513 section 5.2.1.2, RFC 4422 appendix A), WITHOUT
+// CHANGING THE LIBRARY.
+//
+// ldapjs's `Client.bind()` sends the SIMPLE choice and nothing else, and
+// `@ldapjs/messages`' BindRequest has a `TODO add support for SASL` where its
+// encoder would write anything else. The fork already carries the other half:
+// `lib/messages/sasl_bind.js`, a BindRequest subclass whose mechanism and
+// credentials its SERVER decodes. What that class does not do is ENCODE —
+// it inherits BindRequest's `_toBer()`, which writes `[0] simple`.
+//
+// So this file subclasses it once more and gives it the encoder RFC 4511
+// section 4.2 describes:
+//
+//   BindRequest ::= [APPLICATION 0] SEQUENCE {
+//        version   INTEGER (1 .. 127),
+//        name      LDAPDN,
+//        authentication  CHOICE { ..., sasl [3] SaslCredentials } }
+//   SaslCredentials ::= SEQUENCE {
+//        mechanism    LDAPString,
+//        credentials  OCTET STRING OPTIONAL }
+//
+// and hands the message to the client's own send path (`_send`, the method
+// `Client.bind()` itself ends in). That is the point of doing it this way
+// rather than writing bytes to a socket: the message goes out on the SAME
+// connection, through the same message tracker, with the same per-request
+// timeout and the same response parser as every other operation here, on a
+// socket that was opened through every guard this file applies. It is not a
+// relay, and nothing about it is the caller's bytes — the mechanism is one of
+// a closed list and the credentials are the authzId as text.
+//
+// `_send` is underscore-private in ldapjs. It is also the only door: the
+// library has no public way to send a message it did not build. The
+// alternative was to change the fork, which the header of this file rules
+// out, and the cost is a dependency on a method whose signature has not
+// changed since ldapjs 1.x. tests/api_ldap_session.js binds through it
+// against the fork's own server, so a pin that changes it fails there.
+// ---------------------------------------------------------------------------
+
+// [APPLICATION 0], constructed: the BindRequest's own tag.
+const LDAP_REQ_BIND = 0x60;
+// OCTET STRING, the universal tag both LDAPString and OCTET STRING use.
+const BER_OCTET_STRING = 0x04;
+
+class SaslBindOut extends saslBindMessages.SaslBindRequest {
+  _toBer(ber) {
+    ber.startSequence(LDAP_REQ_BIND);
+    ber.writeInt(this.version);
+    ber.writeString(String(this.name || ''));
+    ber.startSequence(saslBindMessages.SASL_CHOICE);
+    ber.writeString(this.mechanism, BER_OCTET_STRING);
+    // OPTIONAL, and absent is not the same as empty: RFC 4422 appendix A
+    // reads an EXTERNAL message with no credentials as "authorize as the
+    // identity the external channel authenticated", while an empty one is
+    // an authorization identity of zero length.
+    if (this.saslCredentials) {
+      ber.writeBuffer(this.saslCredentials, BER_OCTET_STRING);
+    }
+    ber.endSequence();
+    ber.endSequence();
+    return ber;
+  }
+}
+
+// The bind mechanisms this client will send. A CLOSED list: an unknown name
+// is refused rather than sent, for the same reason SCOPES is closed.
+// "simple" is RFC 4511 section 4.2's own choice; EXTERNAL is the one SASL
+// mechanism whose credentials are not a secret this service would have to
+// carry (RFC 4513 section 5.2.1.2: the identity is the TLS client
+// certificate's).
+const BIND_MECHANISMS = ['simple', 'EXTERNAL'];
+
+// The most a PEM or a base64 PKCS#12 field may hold. A certificate chain of a
+// handful of certificates is a few kilobytes; this is generous and still
+// keeps a caller from parking megabytes in a TLS context.
+const MAX_TLS_MATERIAL_CHARS = 65536;
+
+// A certificate summary for the report: what a reader checks, and nothing
+// a reader cannot. `subject` and `issuer` are node's objects flattened into
+// the "CN=..., O=..." order node gives them in.
+//
+// These two, like parseLdapUrl() and resultOf() below, are module-level
+// formatting helpers with no logger in scope — the logger is the one
+// createLdapClient() is handed — and so carry no Entering/Leaving pair. Their
+// callers log.
+function nameOf(value) {
+  if (!value || typeof value !== 'object') {
+    return '';
+  }
+  return Object.keys(value).map(function (key) {
+    return key + '=' + [].concat(value[key]).join('+');
+  }).join(', ');
+}
+
+function certificateSummary(cert) {
+  if (!cert || typeof cert !== 'object' || !Object.keys(cert).length) {
+    return null;
+  }
+  return {
+    subject: nameOf(cert.subject),
+    issuer: nameOf(cert.issuer),
+    serialNumber: String(cert.serialNumber || ''),
+    validFrom: String(cert.valid_from || ''),
+    validTo: String(cert.valid_to || ''),
+    fingerprint256: String(cert.fingerprint256 || ''),
+    subjectAltName: String(cert.subjectaltname || '')
+  };
+}
 
 // The assigned ports. 389 and 636 are LDAP and LDAPS; 3268 and 3269 are the
 // Active Directory global catalogue, which is where a real debugging session
@@ -373,10 +488,219 @@ function createLdapClient(appconfig, guard, log, deps) {
     });
   }
 
+  // --- what the caller asked the connection to present ------------------
+  //
+  // The bind mechanism, checked against a closed list before anything is
+  // connected. `authzId` is EXTERNAL's credentials (RFC 4513 section
+  // 5.2.1.8): sent as written when given, ABSENT when not — see SaslBindOut.
+  function bindSpecOf(options) {
+    log.debug("Entering bindSpecOf().");
+    const asked = options.mechanism == null || options.mechanism === ''
+      ? 'simple' : String(options.mechanism);
+    let mechanism = null;
+    BIND_MECHANISMS.forEach(function (one) {
+      if (one.toLowerCase() === asked.toLowerCase()) {
+        mechanism = one;
+      }
+    });
+    if (!mechanism) {
+      log.debug("Leaving bindSpecOf(). Unknown mechanism.");
+      throw refuse('Unknown bind mechanism ' + JSON.stringify(asked) +
+        '. This service sends ' + BIND_MECHANISMS.join(' or ') + ': the ' +
+        'simple bind of RFC 4511 section 4.2, or SASL EXTERNAL (RFC 4513 ' +
+        'section 5.2.1.2), whose identity is the TLS client certificate.',
+        'ELDAPBADMECHANISM');
+    }
+    const spec = {
+      mechanism: mechanism,
+      bindDn: String(options.bindDn == null ? '' : options.bindDn),
+      password: mechanism === 'simple'
+        ? String(options.password == null ? '' : options.password) : '',
+      authzId: (mechanism === 'EXTERNAL' && options.authzId != null &&
+                options.authzId !== '')
+        ? String(options.authzId) : null
+    };
+    log.debug("Leaving bindSpecOf(). mechanism=" + mechanism);
+    return spec;
+  }
+
+  // The trust anchors and the client certificate for an ldaps: connection,
+  // checked BEFORE any socket is opened. tls.createSecureContext() is the
+  // same parser tls.connect() would run, so a key that does not match its
+  // certificate, a wrong passphrase or a PEM that is not one is a 400 naming
+  // the field here rather than an `error` event from inside ldapjs that reads
+  // like the directory refusing the connection. Neither the key nor the
+  // passphrase is ever put in a message, a log line or an answer.
+  function tlsMaterialOf(options, url) {
+    log.debug("Entering tlsMaterialOf().");
+    const text = function (name) {
+      log.debug("Entering text(). name=" + name);
+      const value = options[name];
+      log.debug("Leaving text().");
+      return (value == null || value === '') ? '' : String(value);
+    };
+    const ca = text('caPem');
+    const cert = text('clientCertificatePem');
+    const key = text('clientKeyPem');
+    const keyPassphrase = text('clientKeyPassphrase');
+    const pkcs12 = text('clientPkcs12').replace(/\s+/g, '');
+    const pkcs12Passphrase = text('clientPkcs12Passphrase');
+    const fields = { caPem: ca, clientCertificatePem: cert,
+                     clientKeyPem: key, clientPkcs12: pkcs12 };
+    Object.keys(fields).forEach(function (name) {
+      if (fields[name].length > MAX_TLS_MATERIAL_CHARS) {
+        log.debug("Leaving tlsMaterialOf(). " + name + " is too long.");
+        throw refuse(name + ' is ' + fields[name].length + ' characters; ' +
+          'this service accepts at most ' + MAX_TLS_MATERIAL_CHARS + '.',
+          'ELDAPTLSMATERIAL');
+      }
+    });
+    const material = {
+      verifyServer: options.rejectUnauthorized !== false,
+      customCa: !!ca,
+      clientCertificateSource: pkcs12 ? 'pkcs12' : (cert ? 'pem' : null),
+      // The options handed to tls.connect(); never echoed.
+      options: {}
+    };
+    if (!ca && !cert && !key && !pkcs12) {
+      log.debug("Leaving tlsMaterialOf(). Nothing to present.");
+      return material;
+    }
+    if (!url.secure) {
+      log.debug("Leaving tlsMaterialOf(). Not a TLS connection.");
+      throw refuse('A CA certificate and a client certificate apply to an ' +
+        'ldaps:// connection only — this service offers no StartTLS, so an ' +
+        'ldap:// URL never reaches a TLS handshake that could use them.',
+        'ELDAPTLSMATERIAL');
+    }
+    if (pkcs12 && (cert || key)) {
+      log.debug("Leaving tlsMaterialOf(). Both forms of a client credential.");
+      throw refuse('Give the client certificate either as PEM (certificate ' +
+        'and key) or as PKCS#12, not both: which one would be presented is ' +
+        'a decision this service will not make for the caller.',
+        'ELDAPTLSMATERIAL');
+    }
+    if ((cert && !key) || (key && !cert)) {
+      log.debug("Leaving tlsMaterialOf(). Half a client credential.");
+      throw refuse('A client certificate needs its private key, and a key ' +
+        'its certificate: clientCertificatePem and clientKeyPem go ' +
+        'together.', 'ELDAPTLSMATERIAL');
+    }
+    if (ca && ca.indexOf('-----BEGIN CERTIFICATE-----') < 0) {
+      // node SKIPS what in `ca` is not a PEM certificate, without a word, so
+      // a pasted DER or a stray file would leave an EMPTY trust store and
+      // every handshake would then fail for a reason that names nothing.
+      log.debug("Leaving tlsMaterialOf(). The CA is not PEM.");
+      throw refuse('caPem holds no PEM certificate (a -----BEGIN ' +
+        'CERTIFICATE----- block). Give the CA certificate, or its chain, ' +
+        'as PEM.', 'ELDAPTLSMATERIAL');
+    }
+    if (ca) {
+      // Supplied anchors REPLACE the platform roots rather than adding to
+      // them — the same choice POST /tls/connect makes, for its reason: a
+      // chain that verified for a reason the caller did not ask about is
+      // not an answer to "does it verify against THIS root".
+      material.options.ca = ca;
+    }
+    if (cert) {
+      // The certificate field may carry the chain after the leaf, and should
+      // when an intermediate issued it: a server builds its path from what
+      // the client SENT (see api/CLAUDE.md, The TLS probe).
+      material.options.cert = cert;
+      material.options.key = key;
+      if (keyPassphrase) {
+        material.options.passphrase = keyPassphrase;
+      }
+    }
+    if (pkcs12) {
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(pkcs12)) {
+        log.debug("Leaving tlsMaterialOf(). PKCS#12 is not base64.");
+        throw refuse('clientPkcs12 must be the PKCS#12 file in base64.',
+                     'ELDAPTLSMATERIAL');
+      }
+      material.options.pfx = Buffer.from(pkcs12, 'base64');
+      if (pkcs12Passphrase) {
+        material.options.passphrase = pkcs12Passphrase;
+      }
+    }
+    try {
+      tls.createSecureContext(material.options);
+    } catch (e) {
+      // node's message names the OpenSSL routine and reason ("bad decrypt",
+      // "key values mismatch", "no start line"), never the material.
+      log.debug("Leaving tlsMaterialOf(). The material did not load.");
+      throw refuse('The TLS material could not be loaded: ' + e.message +
+        '. Check that the certificate and the key are PEM, that the key is ' +
+        'the certificate\'s, and the passphrase.', 'ELDAPTLSMATERIAL');
+    }
+    log.debug("Leaving tlsMaterialOf(). customCa=" + material.customCa +
+              " client=" + material.clientCertificateSource);
+    return material;
+  }
+
+  // What the TLS handshake produced, read off the socket ldapjs hands its
+  // `connect` listeners. A client certificate is reported as CONFIGURED: a
+  // TLS client sends one only when the server's CertificateRequest asks for
+  // it, and neither node nor OpenSSL tells the client whether it did (the
+  // measurement POST /tls/connect makes with two handshakes is not one a
+  // bind can make). Under TLS 1.3 a server that refuses the certificate
+  // does so AFTER this point — see onBindResult().
+  function tlsReportOf(socket, material) {
+    log.debug("Entering tlsReportOf().");
+    if (!socket || typeof socket.getPeerCertificate !== 'function') {
+      log.debug("Leaving tlsReportOf(). Not a TLS socket.");
+      return null;
+    }
+    let cipher = null;
+    try {
+      const c = socket.getCipher();
+      cipher = c ? String(c.name || '') : null;
+    } catch (e) {
+      log.debug("Caught in tlsReportOf(): " + e.message);
+      cipher = null;
+    }
+    const client = certificateSummary(socket.getCertificate());
+    const report = {
+      protocol: socket.getProtocol ? socket.getProtocol() : null,
+      cipher: cipher,
+      verifyServer: material.verifyServer,
+      customCa: material.customCa,
+      authorized: !!socket.authorized,
+      authorizationError: socket.authorizationError
+        ? String(socket.authorizationError) : null,
+      serverCertificate: certificateSummary(socket.getPeerCertificate()),
+      clientCertificate: client
+        ? Object.assign({ source: material.clientCertificateSource,
+                          note: 'Configured, and sent only if the server ' +
+                            'asked for one in its CertificateRequest; a ' +
+                            'TLS client is not told whether it did.' },
+                        client)
+        : null
+    };
+    log.debug("Leaving tlsReportOf(). protocol=" + report.protocol);
+    return report;
+  }
+
+  // Send a SASL bind on a connected client and call back with the error
+  // ldapjs would give a simple bind (an LDAPError named after the result
+  // code), or null on success. See SaslBindOut at the top of this file.
+  function saslBind(client, spec, callback) {
+    log.debug("Entering saslBind(). mechanism=" + spec.mechanism +
+              " authzId=" + (spec.authzId === null ? 'absent' : 'present'));
+    const request = new SaslBindOut({
+      name: spec.bindDn,
+      mechanism: spec.mechanism,
+      saslCredentials: spec.authzId === null
+        ? null : Buffer.from(spec.authzId, 'utf8')
+    });
+    log.debug("Leaving saslBind(). The bind was issued.");
+    return client._send(request, [ldapErrors.LDAP_SUCCESS], null, callback);
+  }
+
   // Open a connection and bind it. Resolves with the bound client; the caller
   // is responsible for unbinding it, which `withConnection` below does in a
   // `finally` so that no path can leak a socket.
-  function connectAndBind(target, url, bindDn, password, report) {
+  function connectAndBind(target, url, spec, material, report) {
     log.debug("Entering connectAndBind().");
     log.debug("Leaving connectAndBind(). The promise is pending.");
     return new Promise(function (resolve, reject) {
@@ -391,13 +715,14 @@ function createLdapClient(appconfig, guard, log, deps) {
                                     : target.address) +
         ':' + url.port;
       const tlsOptions = url.secure
-        ? { servername: url.host,
+        ? Object.assign({ servername: url.host,
             // The same choice every other endpoint here offers, for the same
             // reason: a test directory's certificate is self-signed, and
             // refusing it would make the workflow untestable. Only an explicit
             // false disables verification, so a missing or oddly-typed field in
             // a request body cannot quietly stop certificates being checked.
-            rejectUnauthorized: report.rejectUnauthorized }
+            rejectUnauthorized: report.rejectUnauthorized },
+            material.options)
         : undefined;
       let client;
       try {
@@ -412,6 +737,10 @@ function createLdapClient(appconfig, guard, log, deps) {
           // application client and wrong for a debugger: the whole value here
           // is showing exactly what happened once, and a silent retry turns an
           // intermittent failure into a report that says everything worked.
+          // It matters twice over for a session (api/ldap_sessions.js): a
+          // reconnected socket is a NEW connection with no bind on it, so
+          // every operation after it would run anonymously under a status
+          // line that still said who it was bound as.
           reconnect: false,
           // Nothing may sit in a queue either. A queued operation is one whose
           // timing this file did not measure and whose failure it cannot
@@ -436,6 +765,7 @@ function createLdapClient(appconfig, guard, log, deps) {
           } catch (e) {
             // Already gone. Nothing to do, and nothing worth reporting: the
             // failure the caller is about to be told about is the real one.
+            log.debug("Caught in finish(): " + e.message);
           }
           log.debug("Leaving finish(). Rejecting.");
           return reject(err);
@@ -470,19 +800,44 @@ function createLdapClient(appconfig, guard, log, deps) {
       // that has nothing to do with credentials. Binding from inside the
       // `connect` handler is what makes queueDisable safe rather than wrong:
       // nothing is ever issued early, so nothing ever needs a queue.
-      client.on('connect', function () {
+      client.on('connect', function (socket) {
         report.connectedAt = Date.now();
+        if (url.secure) {
+          report.tls = tlsReportOf(socket, material);
+        }
         doBindNow();
       });
 
       function doBindNow() {
-        log.debug("Entering doBindNow().");
-        log.debug("Leaving doBindNow(). The bind was issued.");
-        client.bind(bindDn, password, onBindResult);
+        log.debug("Entering doBindNow(). mechanism=" + spec.mechanism);
+        if (spec.mechanism === 'simple') {
+          log.debug("Leaving doBindNow(). A simple bind was issued.");
+          client.bind(spec.bindDn, spec.password, onBindResult);
+          return;
+        }
+        log.debug("Leaving doBindNow(). A SASL bind was issued.");
+        saslBind(client, spec, onBindResult);
       }
 
       function onBindResult(err) {
+        log.debug("Entering onBindResult().");
         report.boundAt = Date.now();
+        if (err && err.name === 'ConnectionError') {
+          // The socket closed before the directory answered. Not a result
+          // code — ldapjs dresses it as 80 — and the commonest cause on an
+          // ldaps: connection is a refused client certificate: under TLS 1.3
+          // the client's handshake is complete before the server has judged
+          // the certificate, and node's own TLS server answers a refusal by
+          // hanging up (api/CLAUDE.md, The TLS probe).
+          log.debug("Leaving onBindResult(). The connection closed.");
+          return finish(refuse('The directory closed the connection before ' +
+            'it answered the bind' + (url.secure
+              ? '. Over ldaps:// that is how a server refuses a client ' +
+                'certificate (or requires one that was not sent) under TLS ' +
+                '1.3, where the client has finished its handshake before ' +
+                'the server judges the certificate'
+              : '') + '.', 'ELDAPCONNECTIONCLOSED'));
+        }
         if (err) {
           // A bind that is REFUSED is not a failure of this endpoint: it is the
           // answer, and it is the single most interesting thing a directory
@@ -491,7 +846,7 @@ function createLdapClient(appconfig, guard, log, deps) {
           const result = resultOf(err);
           report.bindResult = result;
           report.bindMessage = err.message;
-          log.debug("Leaving the bind callback. The directory refused it: " +
+          log.debug("Leaving onBindResult(). The directory refused it: " +
                     result.name + ' (' + result.code + ').');
           return finish(null, { client: client, bound: false });
         }
@@ -502,20 +857,23 @@ function createLdapClient(appconfig, guard, log, deps) {
     });
   }
 
-  // Open, bind, run `body`, unbind. The unbind is in a `finally` and the
-  // `destroy` after it is not redundant: `unbind` is itself an LDAP operation
-  // and can hang against a server that has stopped answering, in which case the
-  // socket is still open and the process still has a descriptor.
-  async function withConnection(options, body) {
-    log.debug("Entering withConnection().");
+  // Everything about the connection that is checked before a socket is
+  // opened, then the socket and the bind. Resolves with an OPEN connection
+  // record whether or not the bind succeeded (`bound` says); the caller
+  // closes it with closeConnection(). One-shot calls do that in
+  // withConnection() below; api/ldap_sessions.js keeps it open.
+  async function openConnection(options) {
+    log.debug("Entering openConnection().");
     const url = parseLdapUrl(options.url);
     if (!url.ok) {
-      log.debug("Leaving withConnection(). The URL was refused.");
+      log.debug("Leaving openConnection(). The URL was refused.");
       throw refuse('Refusing to use ' + JSON.stringify(options.url) + ': ' +
         url.reason + '. This endpoint speaks LDAP, so the scheme is the one ' +
         'thing about the URL it cannot be flexible about.', 'ELDAPBADURL');
     }
     assertPortAllowed(url.port);
+    const spec = bindSpecOf(options);
+    const material = tlsMaterialOf(options, url);
     const target = await resolveAllowedAddress(url.host);
 
     const report = {
@@ -524,65 +882,93 @@ function createLdapClient(appconfig, guard, log, deps) {
       boundAt: null,
       bindResult: null,
       bindMessage: '',
+      tls: null,
       // Only an explicit false disables certificate verification.
       rejectUnauthorized: options.rejectUnauthorized !== false
     };
-    const bindDn = String(options.bindDn == null ? '' : options.bindDn);
-    const password = String(options.password == null ? '' : options.password);
-
-    const connection = await connectAndBind(target, url, bindDn, password,
+    const connection = await connectAndBind(target, url, spec, material,
                                             report);
-    let outcome;
-    try {
-      if (!connection.bound) {
-        // The bind was refused, so no operation follows it. This is not an
-        // error path: the caller asked for an operation, the directory said who
-        // it would not let do it, and that answer is the result.
-        outcome = { ok: false, result: report.bindResult,
-                    diagnosticMessage: report.bindMessage,
-                    stoppedAt: 'bind' };
-      } else {
-        outcome = await body(connection.client);
-      }
-    } finally {
-      try {
-        await new Promise(function (resolve) {
-          const done = setTimeout(resolve, 1000);
-          connection.client.unbind(function () {
+    log.debug("Leaving openConnection(). bound=" + connection.bound);
+    return { client: connection.client, bound: connection.bound, url: url,
+             target: target, spec: spec, report: report };
+  }
+
+  // Unbind and close. The `destroy` after the unbind is not redundant:
+  // `unbind` is itself an LDAP operation and can hang against a server that
+  // has stopped answering, in which case the socket is still open and the
+  // process still has a descriptor. Resolves with what happened, for the
+  // session's Unbind / Disconnect report; never rejects.
+  async function closeConnection(client) {
+    log.debug("Entering closeConnection().");
+    const startedAt = Date.now();
+    const outcome = { unbindSent: false, closedAfterUnbind: false,
+                      socketClosed: false, closedBy: null, ms: 0 };
+    const alreadyGone = !client.connected || !client._socket;
+    if (!alreadyGone) {
+      await new Promise(function (resolve) {
+        // A server that never closes its end is not waited on for longer
+        // than this; destroy() below closes ours either way.
+        const done = setTimeout(resolve, 1000);
+        try {
+          client.unbind(function () {
+            // ldapjs calls back once the socket has CLOSED: the UnbindRequest
+            // has no response (RFC 4511 section 4.3), so the library ends its
+            // side and reports the close as the unbind's completion.
+            outcome.closedAfterUnbind = true;
             clearTimeout(done);
             resolve();
           });
-        });
-      } catch (e) {
-        logger.warn('ldap_client: the unbind did not complete: ' + e.message);
-      }
-      try {
-        connection.client.destroy();
-      } catch (e) {
-        // Already closed by the unbind. Expected, and not worth a line.
-      }
+          outcome.unbindSent = true;
+        } catch (e) {
+          logger.warn('ldap_client: the unbind did not complete: ' +
+                      e.message);
+          clearTimeout(done);
+          resolve();
+        }
+      });
     }
+    try {
+      client.destroy();
+    } catch (e) {
+      // Already closed by the unbind. Expected, and not worth a line.
+      log.debug("Caught in closeConnection(): " + e.message);
+    }
+    outcome.socketClosed = true;
+    outcome.closedBy = alreadyGone ? 'server' : 'client';
+    outcome.ms = Date.now() - startedAt;
+    log.debug("Leaving closeConnection(). unbindSent=" + outcome.unbindSent);
+    return outcome;
+  }
 
-    const finishedAt = Date.now();
-    log.debug("Leaving withConnection(). ok=" + outcome.ok);
-    return Object.assign({
+  // The members every answer carries about the connection: where it went,
+  // how it was bound, how long each part took, and the TLS handshake.
+  function describeConnection(conn, finishedAt) {
+    log.debug("Entering describeConnection().");
+    const report = conn.report;
+    const spec = conn.spec;
+    const bind = {
+      mechanism: spec.mechanism,
+      dn: spec.bindDn,
+      anonymous: spec.mechanism === 'simple' && spec.bindDn === '',
+      // The password is never echoed. Its LENGTH is, because "did the field
+      // reach the server at all" is a real question when a bind fails and a
+      // debugger that answers it with silence sends people hunting.
+      passwordChars: spec.password.length,
+      result: report.bindResult
+    };
+    if (spec.mechanism !== 'simple') {
+      bind.authzId = spec.authzId;
+    }
+    const described = {
       target: {
-        url: url.scheme + '://' + url.host + ':' + url.port,
-        host: url.host,
-        address: target.address,
-        port: url.port,
-        secure: url.secure,
-        resolved: !target.wasLiteral
+        url: conn.url.scheme + '://' + conn.url.host + ':' + conn.url.port,
+        host: conn.url.host,
+        address: conn.target.address,
+        port: conn.url.port,
+        secure: conn.url.secure,
+        resolved: !conn.target.wasLiteral
       },
-      bind: {
-        dn: bindDn,
-        anonymous: bindDn === '',
-        // The password is never echoed. Its LENGTH is, because "did the field
-        // reach the server at all" is a real question when a bind fails and a
-        // debugger that answers it with silence sends people hunting.
-        passwordChars: password.length,
-        result: report.bindResult
-      },
+      bind: bind,
       timing: {
         totalMs: finishedAt - report.startedAt,
         // Split rather than summed, because the two answer different questions
@@ -593,15 +979,53 @@ function createLdapClient(appconfig, guard, log, deps) {
         bindMs: (report.boundAt && report.connectedAt)
           ? report.boundAt - report.connectedAt : null
       }
-    }, outcome);
+    };
+    if (report.tls) {
+      described.tls = report.tls;
+    }
+    log.debug("Leaving describeConnection().");
+    return described;
+  }
+
+  // Open, bind, run `body`, unbind — the one-shot shape every POST /ldap/*
+  // operation has always had.
+  async function withConnection(options, body) {
+    log.debug("Entering withConnection().");
+    const connection = await openConnection(options);
+    let outcome;
+    try {
+      if (!connection.bound) {
+        // The bind was refused, so no operation follows it. This is not an
+        // error path: the caller asked for an operation, the directory said who
+        // it would not let do it, and that answer is the result.
+        outcome = { ok: false, result: connection.report.bindResult,
+                    diagnosticMessage: connection.report.bindMessage,
+                    stoppedAt: 'bind' };
+      } else {
+        outcome = await body(connection.client);
+      }
+    } finally {
+      await closeConnection(connection.client);
+    }
+    const described = describeConnection(connection, Date.now());
+    log.debug("Leaving withConnection(). ok=" + outcome.ok);
+    return Object.assign(described, outcome);
   }
 
   // --- the operations ------------------------------------------------------
   //
-  // Each is the same shape: describe what will be sent (so the page can show
-  // the request even when the operation fails), perform it, and turn whatever
-  // came back into a result code. None of them throws on an LDAP result — see
-  // the note at the top of this file.
+  // Each is the same shape: check the caller's fields and describe what will
+  // be sent (so the page can show the request even when the operation fails),
+  // and hand back a `body` that performs it on a connected, bound client and
+  // turns whatever came back into a result code. None of them throws on an
+  // LDAP result — see the note at the top of this file.
+  //
+  // They are PREPARED rather than performed because two callers run them: a
+  // one-shot POST /ldap/<op> opens a connection around the body
+  // (withConnection), and a session (api/ldap_sessions.js) runs it on the
+  // connection it holds. The checks, the request description and the result
+  // handling are therefore one copy for both — a session cannot quietly skip
+  // a cap a one-shot call obeys.
 
   function operationPromise(label, fn) {
     log.debug("Entering operationPromise(). label=" + label);
@@ -620,24 +1044,11 @@ function createLdapClient(appconfig, guard, log, deps) {
     });
   }
 
-  async function doBind(options) {
-    log.debug("Entering doBind().");
-    const out = await withConnection(options, function () {
-      // The bind IS the operation here, and withConnection has already done it.
-      // There is deliberately nothing else: a "test this credential" call that
-      // also searched would report a failure that belonged to the search.
-      return Promise.resolve({ ok: true, result: { code: 0, name: 'success' },
-                               diagnosticMessage: '' });
-    });
-    log.debug("Leaving doBind().");
-    return Object.assign({ operation: 'bind' }, out);
-  }
-
-  async function doSearch(options) {
-    log.debug("Entering doSearch().");
+  function prepareSearch(options) {
+    log.debug("Entering prepareSearch().");
     const scope = SCOPES[String(options.scope || 'sub').toLowerCase()];
     if (!scope) {
-      log.debug("Leaving doSearch(). The scope was refused.");
+      log.debug("Leaving prepareSearch(). The scope was refused.");
       throw refuse('Unknown search scope ' + JSON.stringify(options.scope) +
         '. RFC 4511 section 4.5.1.2 has three: base, one and sub.',
         'ELDAPBADSCOPE');
@@ -659,7 +1070,9 @@ function createLdapClient(appconfig, guard, log, deps) {
       sizeLimit: sizeLimit,
       derefAliases: 0
     };
-    const out = await withConnection(options, function (client) {
+    const body = function (client) {
+      log.debug("Entering body(). search " + request.baseDn);
+      log.debug("Leaving body(). The search is in flight.");
       return new Promise(function (resolve) {
         const startedAt = Date.now();
         const entries = [];
@@ -738,16 +1151,16 @@ function createLdapClient(appconfig, guard, log, deps) {
           });
         });
       });
-    });
-    log.debug("Leaving doSearch().");
-    return Object.assign({ operation: 'search', request: request }, out);
+    };
+    log.debug("Leaving prepareSearch().");
+    return { operation: 'search', request: request, body: body };
   }
 
-  async function doAdd(options) {
-    log.debug("Entering doAdd().");
+  function prepareAdd(options) {
+    log.debug("Entering prepareAdd().");
     const dn = String(options.dn || '');
     if (!dn) {
-      log.debug("Leaving doAdd(). No DN.");
+      log.debug("Leaving prepareAdd(). No DN.");
       throw refuse('An add needs the DN of the entry to create.',
                    'ELDAPNODN');
     }
@@ -759,50 +1172,59 @@ function createLdapClient(appconfig, guard, log, deps) {
         : [String(value)];
     });
     if (!Object.keys(attributes).length) {
-      log.debug("Leaving doAdd(). No attributes.");
+      log.debug("Leaving prepareAdd(). No attributes.");
       throw refuse('An add needs at least one attribute. An entry with no ' +
         'attributes has no objectClass, and every directory refuses that — ' +
         'refusing here names the mistake instead of relaying it.',
         'ELDAPNOATTRIBUTES');
     }
-    const out = await withConnection(options, function (client) {
-      return operationPromise('add', function (cb) {
-        client.add(dn, attributes, cb);
-      });
-    });
-    log.debug("Leaving doAdd().");
-    return Object.assign({ operation: 'add',
-                           request: { dn: dn, attributes: attributes } }, out);
+    log.debug("Leaving prepareAdd().");
+    return {
+      operation: 'add',
+      request: { dn: dn, attributes: attributes },
+      body: function (client) {
+        log.debug("Entering body(). add");
+        log.debug("Leaving body(). The add is in flight.");
+        return operationPromise('add', function (cb) {
+          client.add(dn, attributes, cb);
+        });
+      }
+    };
   }
 
-  async function doDelete(options) {
-    log.debug("Entering doDelete().");
+  function prepareDelete(options) {
+    log.debug("Entering prepareDelete().");
     const dn = String(options.dn || '');
     if (!dn) {
-      log.debug("Leaving doDelete(). No DN.");
+      log.debug("Leaving prepareDelete(). No DN.");
       throw refuse('A delete needs the DN of the entry to remove.',
                    'ELDAPNODN');
     }
-    const out = await withConnection(options, function (client) {
-      return operationPromise('delete', function (cb) {
-        client.del(dn, cb);
-      });
-    });
-    log.debug("Leaving doDelete().");
-    return Object.assign({ operation: 'delete', request: { dn: dn } }, out);
+    log.debug("Leaving prepareDelete().");
+    return {
+      operation: 'delete',
+      request: { dn: dn },
+      body: function (client) {
+        log.debug("Entering body(). delete");
+        log.debug("Leaving body(). The delete is in flight.");
+        return operationPromise('delete', function (cb) {
+          client.del(dn, cb);
+        });
+      }
+    };
   }
 
-  async function doModify(options) {
-    log.debug("Entering doModify().");
+  function prepareModify(options) {
+    log.debug("Entering prepareModify().");
     const dn = String(options.dn || '');
     if (!dn) {
-      log.debug("Leaving doModify(). No DN.");
+      log.debug("Leaving prepareModify(). No DN.");
       throw refuse('A modify needs the DN of the entry to change.',
                    'ELDAPNODN');
     }
     const requested = Array.isArray(options.changes) ? options.changes : [];
     if (!requested.length) {
-      log.debug("Leaving doModify(). No changes.");
+      log.debug("Leaving prepareModify(). No changes.");
       throw refuse('A modify needs at least one change (RFC 4511 section ' +
         '4.6).', 'ELDAPNOCHANGES');
     }
@@ -811,14 +1233,14 @@ function createLdapClient(appconfig, guard, log, deps) {
     for (const entry of requested) {
       const operation = String((entry && entry.operation) || '').toLowerCase();
       if (MODIFY_OPERATIONS.indexOf(operation) === -1) {
-        log.debug("Leaving doModify(). Unknown change operation.");
+        log.debug("Leaving prepareModify(). Unknown change operation.");
         throw refuse('Unknown modify operation ' +
           JSON.stringify(entry && entry.operation) + '. RFC 4511 section 4.6 ' +
           'has three: add, delete and replace.', 'ELDAPBADCHANGE');
       }
       const type = String((entry && entry.type) || '');
       if (!type) {
-        log.debug("Leaving doModify(). A change names no attribute.");
+        log.debug("Leaving prepareModify(). A change names no attribute.");
         throw refuse('Every change has to name an attribute.',
                      'ELDAPBADCHANGE');
       }
@@ -832,86 +1254,174 @@ function createLdapClient(appconfig, guard, log, deps) {
         modification: new ldap.Attribute({ type: type, values: values })
       }));
     }
-    const out = await withConnection(options, function (client) {
-      return operationPromise('modify', function (cb) {
-        client.modify(dn, changes, cb);
-      });
-    });
-    log.debug("Leaving doModify().");
-    return Object.assign({ operation: 'modify',
-                           request: { dn: dn, changes: described } }, out);
+    log.debug("Leaving prepareModify().");
+    return {
+      operation: 'modify',
+      request: { dn: dn, changes: described },
+      body: function (client) {
+        log.debug("Entering body(). modify");
+        log.debug("Leaving body(). The modify is in flight.");
+        return operationPromise('modify', function (cb) {
+          client.modify(dn, changes, cb);
+        });
+      }
+    };
   }
 
-  async function doModifyDn(options) {
-    log.debug("Entering doModifyDn().");
+  function prepareModifyDn(options) {
+    log.debug("Entering prepareModifyDn().");
     const dn = String(options.dn || '');
     const newRdn = String(options.newRdn || '');
     if (!dn || !newRdn) {
-      log.debug("Leaving doModifyDn(). Missing dn or newRdn.");
+      log.debug("Leaving prepareModifyDn(). Missing dn or newRdn.");
       throw refuse('A modifyDN needs the entry\'s DN and its new RDN.',
                    'ELDAPNODN');
     }
     const newSuperior = options.newSuperior
       ? String(options.newSuperior) : null;
     const target = newRdn + (newSuperior ? ',' + newSuperior : '');
-    const out = await withConnection(options, function (client) {
-      return operationPromise('modifyDN', function (cb) {
-        client.modifyDN(dn, target, cb);
-      });
-    });
-    log.debug("Leaving doModifyDn().");
-    return Object.assign({ operation: 'modifyDN',
-                           request: { dn: dn, newRdn: newRdn,
-                                      newSuperior: newSuperior,
-                                      newDn: target } }, out);
+    log.debug("Leaving prepareModifyDn().");
+    return {
+      operation: 'modifyDN',
+      request: { dn: dn, newRdn: newRdn, newSuperior: newSuperior,
+                 newDn: target },
+      body: function (client) {
+        log.debug("Entering body(). modifyDN");
+        log.debug("Leaving body(). The modifyDN is in flight.");
+        return operationPromise('modifyDN', function (cb) {
+          client.modifyDN(dn, target, cb);
+        });
+      }
+    };
   }
 
-  async function doCompare(options) {
-    log.debug("Entering doCompare().");
+  function prepareCompare(options) {
+    log.debug("Entering prepareCompare().");
     const dn = String(options.dn || '');
     const attribute = String(options.attribute || '');
     if (!dn || !attribute) {
-      log.debug("Leaving doCompare(). Missing dn or attribute.");
+      log.debug("Leaving prepareCompare(). Missing dn or attribute.");
       throw refuse('A compare needs a DN and the attribute to compare.',
                    'ELDAPNODN');
     }
     const value = String(options.value == null ? '' : options.value);
-    const out = await withConnection(options, function (client) {
-      return new Promise(function (resolve) {
-        const startedAt = Date.now();
-        client.compare(dn, attribute, value, function (err, matched) {
-          // A compare answers compareTrue (6) or compareFalse (5), NEITHER of
-          // which is success (0). ldapjs turns that into a boolean and a null
-          // error, so `matched` false is an answer and not a failure — a
-          // handler that treated it as one would report every non-matching
-          // value as a broken directory.
-          resolve({
-            ok: !err,
-            matched: err ? null : !!matched,
-            result: err ? resultOf(err)
-                        : { code: matched ? 6 : 5,
-                            name: matched ? 'compareTrue' : 'compareFalse' },
-            diagnosticMessage: err ? String(err.message || '') : '',
-            operationMs: Date.now() - startedAt
+    log.debug("Leaving prepareCompare().");
+    return {
+      operation: 'compare',
+      request: { dn: dn, attribute: attribute, value: value },
+      body: function (client) {
+        log.debug("Entering body(). compare");
+        log.debug("Leaving body(). The compare is in flight.");
+        return new Promise(function (resolve) {
+          const startedAt = Date.now();
+          client.compare(dn, attribute, value, function (err, matched) {
+            // A compare answers compareTrue (6) or compareFalse (5), NEITHER
+            // of which is success (0). ldapjs turns that into a boolean and a
+            // null error, so `matched` false is an answer and not a failure —
+            // a handler that treated it as one would report every
+            // non-matching value as a broken directory.
+            resolve({
+              ok: !err,
+              matched: err ? null : !!matched,
+              result: err ? resultOf(err)
+                          : { code: matched ? 6 : 5,
+                              name: matched ? 'compareTrue' : 'compareFalse' },
+              diagnosticMessage: err ? String(err.message || '') : '',
+              operationMs: Date.now() - startedAt
+            });
           });
         });
-      });
+      }
+    };
+  }
+
+  // The operations by the name an answer carries in `operation`.
+  const PREPARE = {
+    search: prepareSearch,
+    add: prepareAdd,
+    delete: prepareDelete,
+    modify: prepareModify,
+    modifyDN: prepareModifyDn,
+    compare: prepareCompare
+  };
+
+  function prepare(name, options) {
+    log.debug("Entering prepare(). name=" + name);
+    const fn = PREPARE[name];
+    if (!fn) {
+      log.debug("Leaving prepare(). Unknown operation.");
+      throw refuse('Unknown LDAP operation ' + JSON.stringify(name) + '.',
+                   'ELDAPREFUSED');
+    }
+    const prepared = fn(options || {});
+    log.debug("Leaving prepare().");
+    return prepared;
+  }
+
+  // A one-shot operation: checked first (so a missing DN is refused before
+  // any socket exists, as it always was), then performed on a connection of
+  // its own.
+  async function oneShot(name, options) {
+    log.debug("Entering oneShot(). name=" + name);
+    const prepared = prepare(name, options);
+    const out = await withConnection(options, prepared.body);
+    log.debug("Leaving oneShot().");
+    return Object.assign({ operation: prepared.operation,
+                           request: prepared.request }, out);
+  }
+
+  async function doBind(options) {
+    log.debug("Entering doBind().");
+    const out = await withConnection(options, function () {
+      // The bind IS the operation here, and withConnection has already done it.
+      // There is deliberately nothing else: a "test this credential" call that
+      // also searched would report a failure that belonged to the search.
+      return Promise.resolve({ ok: true, result: { code: 0, name: 'success' },
+                               diagnosticMessage: '' });
     });
-    log.debug("Leaving doCompare().");
-    return Object.assign({ operation: 'compare',
-                           request: { dn: dn, attribute: attribute,
-                                      value: value } }, out);
+    log.debug("Leaving doBind().");
+    return Object.assign({ operation: 'bind' }, out);
   }
 
   log.debug("Leaving createLdapClient().");
   return {
     bind: doBind,
-    search: doSearch,
-    add: doAdd,
-    del: doDelete,
-    modify: doModify,
-    modifyDn: doModifyDn,
-    compare: doCompare,
+    search: function doSearch(options) {
+      log.debug("Entering doSearch().");
+      log.debug("Leaving doSearch().");
+      return oneShot('search', options);
+    },
+    add: function doAdd(options) {
+      log.debug("Entering doAdd().");
+      log.debug("Leaving doAdd().");
+      return oneShot('add', options);
+    },
+    del: function doDelete(options) {
+      log.debug("Entering doDelete().");
+      log.debug("Leaving doDelete().");
+      return oneShot('delete', options);
+    },
+    modify: function doModify(options) {
+      log.debug("Entering doModify().");
+      log.debug("Leaving doModify().");
+      return oneShot('modify', options);
+    },
+    modifyDn: function doModifyDn(options) {
+      log.debug("Entering doModifyDn().");
+      log.debug("Leaving doModifyDn().");
+      return oneShot('modifyDN', options);
+    },
+    compare: function doCompare(options) {
+      log.debug("Entering doCompare().");
+      log.debug("Leaving doCompare().");
+      return oneShot('compare', options);
+    },
+    // The halves api/ldap_sessions.js holds a connection open with. Not
+    // routes: server.js reaches them only through that module.
+    openConnection: openConnection,
+    closeConnection: closeConnection,
+    describeConnection: describeConnection,
+    prepare: prepare,
     allowedPorts: anyPort ? 'any' : allowedPorts.slice(),
     addressPolicyEnabled: addressPolicyEnabled,
     limits: {
@@ -921,15 +1431,29 @@ function createLdapClient(appconfig, guard, log, deps) {
       maxEntries: maxEntries
     },
     scopes: Object.keys(SCOPES),
-    modifyOperations: MODIFY_OPERATIONS.slice()
+    modifyOperations: MODIFY_OPERATIONS.slice(),
+    bindMechanisms: BIND_MECHANISMS.slice()
   };
 }
 
+// Refusals this service made itself; everything else that rejects is a
+// network failure. Listed rather than pattern-matched on the prefix, so that
+// adding a code forces a decision about which of the two it is. server.js's
+// one-shot routes and api/ldap_sessions.js both read this one list.
+const REFUSED_BY_POLICY = [
+  'ELDAPBADURL', 'ELDAPPORTNOTALLOWED', 'EBLOCKEDADDRESS', 'ELDAPNODN',
+  'ELDAPNOATTRIBUTES', 'ELDAPNOCHANGES', 'ELDAPBADCHANGE', 'ELDAPBADSCOPE',
+  'ELDAPREFUSED', 'ELDAPBADMECHANISM', 'ELDAPTLSMATERIAL'
+];
+
 module.exports = {
+  REFUSED_BY_POLICY: REFUSED_BY_POLICY.slice(),
   createLdapClient: createLdapClient,
   parseLdapUrl: parseLdapUrl,
   resolveAllowedPorts: resolveAllowedPorts,
   DEFAULT_ALLOWED_PORTS: DEFAULT_ALLOWED_PORTS.slice(),
   SCOPES: SCOPES,
-  MODIFY_OPERATIONS: MODIFY_OPERATIONS.slice()
+  MODIFY_OPERATIONS: MODIFY_OPERATIONS.slice(),
+  BIND_MECHANISMS: BIND_MECHANISMS.slice(),
+  SaslBindOut: SaslBindOut
 };

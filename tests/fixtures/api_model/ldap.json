@@ -1,6 +1,6 @@
 {
   "family": "ldap",
-  "about": "POST /ldap/* and GET /ldap/limits. Recorded against the api as it was before the family switched to the model (docs/v0.9.6/data-model.md). Every target is ldap.invalid, which RFC 6761 guarantees never resolves, so a well-formed request ends in the same 502 on any machine.",
+  "about": "POST /ldap/* and GET /ldap/limits. Recorded against the api as it was before the family switched to the model (docs/v0.9.6/data-model.md). Every target is ldap.invalid, which RFC 6761 guarantees never resolves, so a well-formed request ends in the same 502 on any machine. The session cases (POST /ldap/session, /ldap/session/{id}...) were added with sessions: an open aimed at ldap.invalid ends in the same 502, and an operation on an id nobody holds is the same 404, on any machine.",
   "cases": [
     {
       "name": "bind: an empty body is refused for its url",
@@ -719,7 +719,8 @@
       "name": "limits: what the LDAP client will do",
       "method": "GET",
       "path": "/ldap/limits",
-      "expect": {
+      "changed": "Sessions and the SASL EXTERNAL bind: the limits name EXTERNAL, the two bind mechanisms, that a client certificate and a CA of the caller's own are taken, and the session bounds.",
+      "before": {
         "status": 200,
         "body": {
           "allowedPorts": [
@@ -754,6 +755,348 @@
             "maxResultBytes": 1048576,
             "maxEntries": 1000
           }
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "allowedPorts": [
+            389,
+            636,
+            1389,
+            1636,
+            3268,
+            3269
+          ],
+          "addressPolicyEnabled": false,
+          "schemes": [
+            "ldap",
+            "ldaps"
+          ],
+          "scopes": [
+            "base",
+            "one",
+            "sub"
+          ],
+          "modifyOperations": [
+            "add",
+            "delete",
+            "replace"
+          ],
+          "followsReferrals": false,
+          "startTls": false,
+          "saslMechanisms": [
+            "EXTERNAL"
+          ],
+          "bindMechanisms": [
+            "simple",
+            "EXTERNAL"
+          ],
+          "clientCertificates": true,
+          "customCa": true,
+          "sessions": {
+            "available": true,
+            "maxSessions": 50,
+            "maxPerCaller": 5,
+            "idleMs": 300000,
+            "lifetimeMs": 1800000,
+            "operationLimitMs": 15000
+          },
+          "limits": {
+            "connectTimeout": 5000,
+            "callTimeout": 10000,
+            "maxResultBytes": 1048576,
+            "maxEntries": 1000
+          }
+        }
+      }
+    },
+    {
+      "name": "session open: an empty body is refused for its url",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {},
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "url is required, and must be an ldap:// or ldaps:// URL naming the directory server."
+        }
+      }
+    },
+    {
+      "name": "session open: a well-formed request reaches the network (a name that cannot resolve)",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldaps://ldap.invalid:636",
+        "bindDn": "cn=admin,dc=example,dc=com",
+        "password": "secret"
+      },
+      "expect": {
+        "status": 502,
+        "body": {
+          "error": "Could not resolve ldap.invalid: getaddrinfo ENOTFOUND ldap.invalid (ENOTFOUND).",
+          "code": "ELDAPDNS"
+        }
+      }
+    },
+    {
+      "name": "session open: an EXTERNAL bind with an authzId reaches the network",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldaps://ldap.invalid:636",
+        "mechanism": "EXTERNAL",
+        "authzId": "dn:cn=alice,dc=example,dc=com"
+      },
+      "expect": {
+        "status": 502,
+        "body": {
+          "error": "Could not resolve ldap.invalid: getaddrinfo ENOTFOUND ldap.invalid (ENOTFOUND).",
+          "code": "ELDAPDNS"
+        }
+      }
+    },
+    {
+      "name": "session open: a mechanism nobody offered is refused",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldaps://ldap.invalid:636",
+        "mechanism": "DIGEST-MD5"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "Unknown bind mechanism \"DIGEST-MD5\". This service sends simple or EXTERNAL: the simple bind of RFC 4511 section 4.2, or SASL EXTERNAL (RFC 4513 section 5.2.1.2), whose identity is the TLS client certificate.",
+          "code": "ELDAPBADMECHANISM"
+        }
+      }
+    },
+    {
+      "name": "session open: a client certificate on ldap:// is refused",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldap://ldap.invalid:389",
+        "clientCertificatePem": "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n",
+        "clientKeyPem": "x"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "A CA certificate and a client certificate apply to an ldaps:// connection only — this service offers no StartTLS, so an ldap:// URL never reaches a TLS handshake that could use them.",
+          "code": "ELDAPTLSMATERIAL"
+        }
+      }
+    },
+    {
+      "name": "session open: a certificate without its key is refused",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldaps://ldap.invalid:636",
+        "clientCertificatePem": "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "A client certificate needs its private key, and a key its certificate: clientCertificatePem and clientKeyPem go together.",
+          "code": "ELDAPTLSMATERIAL"
+        }
+      }
+    },
+    {
+      "name": "session open: a CA that is not PEM is refused",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldaps://ldap.invalid:636",
+        "caPem": "not a certificate"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "caPem holds no PEM certificate (a -----BEGIN CERTIFICATE----- block). Give the CA certificate, or its chain, as PEM.",
+          "code": "ELDAPTLSMATERIAL"
+        }
+      }
+    },
+    {
+      "name": "session open: a port outside ldapAllowedPorts is refused",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldaps://ldap.invalid:22"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "Refusing to connect to port 22. This service speaks LDAP to LDAP ports only (389, 636, 1389, 1636, 3268, 3269). Add the port to ldapAllowedPorts if this deployment needs it, or set that setting to the string \"any\".",
+          "code": "ELDAPPORTNOTALLOWED"
+        }
+      }
+    },
+    {
+      "name": "session open: a mechanism that is not a string",
+      "method": "POST",
+      "path": "/ldap/session",
+      "body": {
+        "url": "ldaps://ldap.invalid:636",
+        "mechanism": 7
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "Refusing the request: `mechanism` must be a JSON string or null. GET /api-docs describes what ldapSessionOpen takes.",
+          "code": "EMODELREQUEST"
+        }
+      }
+    },
+    {
+      "name": "session status: an unknown session",
+      "method": "GET",
+      "path": "/ldap/session/00000000000000000000000000000000",
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session close: an unknown session",
+      "method": "DELETE",
+      "path": "/ldap/session/00000000000000000000000000000000",
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session search: an unknown session",
+      "method": "POST",
+      "path": "/ldap/session/00000000000000000000000000000000/search",
+      "body": {
+        "baseDn": "dc=example,dc=com"
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session add: an unknown session",
+      "method": "POST",
+      "path": "/ldap/session/00000000000000000000000000000000/add",
+      "body": {
+        "dn": "cn=x,dc=example,dc=com",
+        "attributes": {
+          "cn": [
+            "x"
+          ]
+        }
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session delete: an unknown session",
+      "method": "POST",
+      "path": "/ldap/session/00000000000000000000000000000000/delete",
+      "body": {
+        "dn": "cn=x,dc=example,dc=com"
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session modify: an unknown session",
+      "method": "POST",
+      "path": "/ldap/session/00000000000000000000000000000000/modify",
+      "body": {
+        "dn": "cn=x,dc=example,dc=com",
+        "changes": [
+          {
+            "operation": "replace",
+            "attribute": "cn",
+            "values": [
+              "y"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session modifydn: an unknown session",
+      "method": "POST",
+      "path": "/ldap/session/00000000000000000000000000000000/modifydn",
+      "body": {
+        "dn": "cn=x,dc=example,dc=com",
+        "newRdn": "cn=y"
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session compare: an unknown session",
+      "method": "POST",
+      "path": "/ldap/session/00000000000000000000000000000000/compare",
+      "body": {
+        "dn": "cn=x,dc=example,dc=com",
+        "attribute": "cn",
+        "value": "x"
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": "There is no LDAP session with that id here. Either it was never opened, it was closed and that has already been reported, or this api has restarted since.",
+          "code": "ELDAPNOSESSION"
+        }
+      }
+    },
+    {
+      "name": "session search: attributes that are not an array",
+      "method": "POST",
+      "path": "/ldap/session/00000000000000000000000000000000/search",
+      "body": {
+        "baseDn": "dc=example,dc=com",
+        "attributes": "cn"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "Refusing the request: `attributes` must be a JSON array or null. GET /api-docs describes what ldapSessionSearch takes.",
+          "code": "EMODELREQUEST"
         }
       }
     }

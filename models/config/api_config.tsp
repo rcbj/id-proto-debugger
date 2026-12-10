@@ -92,6 +92,20 @@ model ApiConfig {
   /** Entries one LDAP search returns at most. */
   @outboundPolicy @minValueExclusive(0) ldapMaxEntries?: int32;
 
+  /** LDAP sessions (api/ldap_sessions.js) open at once, in all.
+   *  Default 50. */
+  @minValueExclusive(0) ldapSessionMax?: int32;
+
+  /** LDAP sessions one caller address may hold open. Default 5. */
+  @minValueExclusive(0) ldapSessionMaxPerCaller?: int32;
+
+  /** Milliseconds an LDAP session may sit unused before it is unbound and
+   *  its socket closed. Default 300000. */
+  @minValueExclusive(0) ldapSessionIdleMs?: int32;
+
+  /** Milliseconds an LDAP session lives, used or not. Default 1800000. */
+  @minValueExclusive(0) ldapSessionLifetimeMs?: int32;
+
   /** Ports POST /tls/connect may dial, or "any". */
   @outboundPolicy tlsAllowedPorts?: int32[] | "any";
 
