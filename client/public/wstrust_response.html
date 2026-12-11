@@ -115,8 +115,12 @@
     <div class="saml-sub-title">Decrypt (the response's EncryptedData / EncryptedAssertion)</div>
     <p class="saml-note" id="wst_dec_key_note">If the STS returns an encrypted token (a <code>&lt;xenc:EncryptedData&gt;</code> / <code>&lt;saml:EncryptedAssertion&gt;</code> in the RSTR, or a message-level EncryptedData), decrypt it in the browser with the requestor private key. Prefilled from the signing key on the WS-Trust Test Tools page.</p>
     <div class="saml-field">
-      <label class="saml-has-copy" title="Requestor private key: PKCS#8, PKCS#1 (RSA PRIVATE KEY), SEC1 (EC PRIVATE KEY), an encrypted PKCS#8 or OpenSSL-encrypted key with its password below, or bare base64 DER; or an ML-KEM private key (PKCS#8, or hex of the expanded key) for a response encrypted to an ML-KEM certificate.">Decryption Key <button type="button" class="saml-copy" onclick="return wstrust_response.copyField('wst_dec_key');">Copy</button></label>
+      <label class="saml-has-copy" title="Requestor private key — RSA (key transport), EC P-256 / P-384 / P-521 (ECDH-ES key agreement) or ML-KEM: PKCS#8, PKCS#1 (RSA PRIVATE KEY), SEC1 (EC PRIVATE KEY), an encrypted PKCS#8 or OpenSSL-encrypted key with its password below, or bare base64 DER; an ML-KEM key also as its seed, expandedKey or both PKCS#8 form, or hex of the expanded key.">Decryption Key <button type="button" class="saml-copy" onclick="return wstrust_response.copyField('wst_dec_key');">Copy</button></label>
       <textarea rows="3" id="wst_dec_key" name="wst_dec_key"></textarea>
+    </div>
+    <div class="saml-row">
+      <label for="wst_dec_key_file">Load key file</label>
+      <input type="file" id="wst_dec_key_file" accept=".pem,.key,.der,.p8,.pk8" onchange="return wstrust_response.loadDecryptionKeyFile(this);" />
     </div>
     <div class="saml-field">
       <label for="wst_dec_key_password" title="Only for an encrypted key. Never stored.">Key Password (encrypted keys only; never stored)</label>

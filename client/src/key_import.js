@@ -505,6 +505,26 @@ function readPrivateKeyUncached(raw, text, password) {
     } catch (e) {
       log.debug("Caught in readPrivateKeyUncached(): " + e.message);
     }
+    // `openssl genpkey -outform DER` and `openssl pkey -outform DER` write
+    // the TRADITIONAL form, not PKCS#8: SEC1 for an EC key, PKCS#1 for RSA.
+    // Neither is an EncryptedPrivateKeyInfo, so it is tried before the
+    // password is asked for.
+    if (!looksLikeEncryptedPkcs8(raw)) {
+      var traditional = [['EC PRIVATE KEY', 'SEC1 (DER)'],
+                         ['RSA PRIVATE KEY', 'PKCS#1 (DER)']];
+      for (var t = 0; t < traditional.length; t++) {
+        try {
+          key = provider.importKey(cbytes.derToPem(raw, traditional[t][0]));
+          log.debug("Leaving readPrivateKeyUncached(). " + traditional[t][1]);
+          return { key: key, pem: provider.exportKey(key, 'pkcs8-pem'),
+                   description: describeKey(key),
+                   source: traditional[t][1] };
+        } catch (e) {
+          log.debug("Caught in readPrivateKeyUncached(): not " +
+                    traditional[t][1] + ": " + e.message);
+        }
+      }
+    }
     if (!password) {
       log.debug("Leaving readPrivateKeyUncached(). DER, needs password.");
       throw needsPassword('This key file');
@@ -572,6 +592,156 @@ function readPrivateKeyUncached(raw, text, password) {
   log.debug("Leaving readPrivateKeyUncached(). " + source);
   return { key: key, pem: provider.exportKey(key, 'pkcs8-pem'),
            description: describeKey(key), source: source };
+}
+
+// The UNENCRYPTED PKCS#8 DER of a private key, without importing it: a
+// PRIVATE KEY or ENCRYPTED PRIVATE KEY PEM, bare base64 of either, or a DER
+// file's bytes. Returns { der, source }, or null when the input holds no
+// PKCS#8 at all (a PKCS#1 or SEC1 key, hex, nothing). Throws with
+// `needsPassword` or `wrongPassword` as readPrivateKey() does.
+//
+// It exists for the post-quantum keys (pq_xml_keys.js), whose PKCS#8 carries
+// a CHOICE of forms — RFC 9881 / RFC 9935's seed, expandedKey or both — that
+// a round trip through crypto_provider.js would collapse or refuse (it reads
+// an ML-DSA key without its seed as no key at all). Decrypting is the same
+// PBES2 / PKCS#12 code as every other key here; only the import is skipped.
+function privateKeyDer(input, password) {
+  log.debug("Entering privateKeyDer().");
+  var raw = asBytes(input);
+  var text = raw ? textOfBytes(raw) : String(input == null ? '' : input);
+  var der = null;
+  var encrypted = false;
+  if (text === null) {
+    der = raw;
+    encrypted = !looksLikePkcs8(der);
+  } else {
+    var blocks = pemBlocks(text).filter(function (b) {
+      return b.label === 'PRIVATE KEY' || b.label === 'ENCRYPTED PRIVATE KEY';
+    });
+    if (blocks.length) {
+      der = cbytes.pemToDer(blocks[0].pem);
+      encrypted = blocks[0].label === 'ENCRYPTED PRIVATE KEY';
+    } else if (!pemBlocks(text).length) {
+      der = base64Bytes(text);
+      encrypted = !!der && !looksLikePkcs8(der);
+    }
+  }
+  if (!der) {
+    log.debug("Leaving privateKeyDer(). No PKCS#8.");
+    return null;
+  }
+  if (!encrypted) {
+    log.debug("Leaving privateKeyDer(). PKCS#8.");
+    return { der: der, source: text === null ? 'PKCS#8 (DER)' : 'PKCS#8' };
+  }
+  if (!looksLikeEncryptedPkcs8(der)) {
+    log.debug("Leaving privateKeyDer(). Neither form.");
+    return null;
+  }
+  if (!password) {
+    log.debug("Leaving privateKeyDer(). Needs password.");
+    throw needsPassword('This PKCS#8 key');
+  }
+  var plain = decryptPkcs8(der, password, 'The PKCS#8 key');
+  log.debug("Leaving privateKeyDer(). Encrypted PKCS#8.");
+  return { der: plain, source: 'encrypted PKCS#8' };
+}
+
+// A PrivateKeyInfo / OneAsymmetricKey: SEQUENCE { INTEGER version,
+// AlgorithmIdentifier, OCTET STRING, ... }.
+function looksLikePkcs8(der) {
+  log.debug("Entering looksLikePkcs8().");
+  try {
+    var v = parseBer(der, 'The key').valueBlock.value;
+    var yes = !!v && v.length >= 3 && v[0].idBlock.tagNumber === 2 &&
+        v[1].idBlock.tagNumber === 16 && v[2].idBlock.tagNumber === 4;
+    log.debug("Leaving looksLikePkcs8(). " + yes);
+    return yes;
+  } catch (e) {
+    log.debug("Caught in looksLikePkcs8(): " + e.message);
+    log.debug("Leaving looksLikePkcs8(). Not ASN.1.");
+    return false;
+  }
+}
+
+// An EncryptedPrivateKeyInfo: SEQUENCE { AlgorithmIdentifier, OCTET STRING }.
+function looksLikeEncryptedPkcs8(der) {
+  log.debug("Entering looksLikeEncryptedPkcs8().");
+  try {
+    var v = parseBer(der, 'The key').valueBlock.value;
+    var yes = !!v && v.length === 2 && v[0].idBlock.tagNumber === 16 &&
+        v[1].idBlock.tagNumber === 4;
+    log.debug("Leaving looksLikeEncryptedPkcs8(). " + yes);
+    return yes;
+  } catch (e) {
+    log.debug("Caught in looksLikeEncryptedPkcs8(): " + e.message);
+    log.debug("Leaving looksLikeEncryptedPkcs8(). Not ASN.1.");
+    return false;
+  }
+}
+
+// The algorithm OID of a PKCS#8's AlgorithmIdentifier, or '' — so a key no
+// reader here imports can still be named.
+function pkcs8AlgorithmOid(der) {
+  log.debug("Entering pkcs8AlgorithmOid().");
+  try {
+    var v = parseBer(der, 'The key').valueBlock.value;
+    var oid = oidOf(v[1].valueBlock.value[0]);
+    log.debug("Leaving pkcs8AlgorithmOid(). " + oid);
+    return oid;
+  } catch (e) {
+    log.debug("Caught in pkcs8AlgorithmOid(): " + e.message);
+    log.debug("Leaving pkcs8AlgorithmOid(). Unreadable.");
+    return '';
+  }
+}
+
+// What a key field or key file holds, in words a status line can carry:
+// "the RSA 2048 key (PKCS#1)", "the ML-DSA-65 key (encrypted PKCS#8)",
+// "an encrypted key (give its Key Password)". Never throws: a key that does
+// not read is described as such, and the page's signer says why later.
+function describePrivateKey(input, password) {
+  log.debug("Entering describePrivateKey().");
+  var text;
+  try {
+    var read = readPrivateKey(input, password);
+    text = 'the ' + read.description + ' key (' + read.source + ')';
+  } catch (e) {
+    log.debug("Caught in describePrivateKey(): " + e.message);
+    if (e.needsPassword) {
+      text = 'an encrypted key (give its Key Password)';
+    } else {
+      // A post-quantum PKCS#8 the provider does not import (an ML-DSA key
+      // without its seed) is still named by its algorithm.
+      var found = null;
+      try {
+        found = privateKeyDer(input, password);
+      } catch (inner) {
+        log.debug("Caught in describePrivateKey(): " + inner.message);
+        found = null;
+      }
+      var name = found ? PQ_KEY_OIDS[pkcs8AlgorithmOid(found.der)] : null;
+      text = name ? 'the ' + name + ' key (' + found.source + ')'
+                  : 'a key this page does not read (' + e.message + ')';
+    }
+  }
+  log.debug("Leaving describePrivateKey(). " + text);
+  return text;
+}
+
+// The key a certificate carries, as describeKey() words it ("EC P-384",
+// "ML-KEM-768"), or '' when it does not read.
+function describeCertificateKey(certPem) {
+  log.debug("Entering describeCertificateKey().");
+  var text = '';
+  try {
+    text = describeKey(provider.importKey(String(certPem)));
+  } catch (e) {
+    log.debug("Caught in describeCertificateKey(): " + e.message);
+    text = '';
+  }
+  log.debug("Leaving describeCertificateKey(). " + text);
+  return text;
 }
 
 // Whether a text holds an ENCRYPTED private key — so a page can show its
@@ -723,6 +893,45 @@ function checkMac(macData, authSafe, password) {
   return { ok: ok, hash: hash, iterations: iterations };
 }
 
+// The post-quantum key OIDs (RFC 9881, RFC 9909, RFC 9935), by name, so a
+// key that is kept rather than imported can still be named on the page.
+var PQ_KEY_OIDS = {
+  '2.16.840.1.101.3.4.3.17': 'ML-DSA-44',
+  '2.16.840.1.101.3.4.3.18': 'ML-DSA-65',
+  '2.16.840.1.101.3.4.3.19': 'ML-DSA-87',
+  '2.16.840.1.101.3.4.4.1': 'ML-KEM-512',
+  '2.16.840.1.101.3.4.4.2': 'ML-KEM-768',
+  '2.16.840.1.101.3.4.4.3': 'ML-KEM-1024'
+};
+
+// The key a PKCS#12 key bag holds. A classical key is imported and written
+// back as PKCS#8, as before. A POST-QUANTUM ONE IS KEPT AS THE FILE HAD IT:
+// its PKCS#8 is a CHOICE of seed, expandedKey or both (RFC 9881 section 6,
+// RFC 9935), and re-exporting it would choose for the person — or, for an
+// ML-DSA key without its seed, fail, because the provider reads that as no
+// key at all. pq_xml_keys.js reads every arm.
+function pkcs12Key(der) {
+  log.debug("Entering pkcs12Key().");
+  var oid = pkcs8AlgorithmOid(der);
+  var read = null;
+  try {
+    read = fromPkcs8Der(der, 'PKCS#12');
+  } catch (e) {
+    log.debug("Caught in pkcs12Key(): " + e.message);
+    if (!PQ_KEY_OIDS[oid]) {
+      log.debug("Leaving pkcs12Key(). Unreadable.");
+      throw e;
+    }
+    read = { key: null, description: PQ_KEY_OIDS[oid], source: 'PKCS#12' };
+  }
+  if (read.key === null || read.key.type === 'akp' ||
+      read.key.type === 'kem') {
+    read.pem = cbytes.derToPem(der, 'PRIVATE KEY');
+  }
+  log.debug("Leaving pkcs12Key(). " + read.description);
+  return read;
+}
+
 // Read a PKCS#12 file. Returns { privateKeyPem, key, description, certPem,
 // chainPems, friendlyName, mac, notes[] } — the certificate is the one that
 // carries the key's public half (the localKeyId pairing is believed only
@@ -813,12 +1022,28 @@ function readPkcs12(input, password) {
     notes.push('The file holds ' + keys.length + ' private keys; the first ' +
                'was taken.');
   }
-  var read = fromPkcs8Der(keys[0].der, 'PKCS#12');
+  var read = pkcs12Key(keys[0].der);
   var leafIndex = -1;
-  for (var i = 0; i < certs.length; i++) {
+  var i;
+  for (i = 0; read.key && i < certs.length; i++) {
     if (certificateMatchesKey(certs[i].pem, read.key)) {
       leafIndex = i;
       break;
+    }
+  }
+  if (!read.key) {
+    // A key the provider does not import (an ML-DSA key without its seed):
+    // the bags' localKeyId pairs it with its certificate, which is what the
+    // attribute is for. pq_xml_keys.js checks the pair before it signs.
+    for (i = 0; i < certs.length; i++) {
+      if (keys[0].attrs.localKeyId &&
+          certs[i].attrs.localKeyId === keys[0].attrs.localKeyId) {
+        leafIndex = i;
+        break;
+      }
+    }
+    if (leafIndex === -1 && certs.length === 1) {
+      leafIndex = 0;
     }
   }
   if (leafIndex === -1 && certs.length) {
@@ -841,12 +1066,16 @@ function readPkcs12(input, password) {
 
 module.exports = {
   readPrivateKey: readPrivateKey,
+  privateKeyDer: privateKeyDer,
+  pkcs8AlgorithmOid: pkcs8AlgorithmOid,
   isEncryptedKeyText: isEncryptedKeyText,
   readCertificates: readCertificates,
   readPkcs12: readPkcs12,
   certificateMatchesKey: certificateMatchesKey,
   spkiOfCertificate: spkiOfCertificate,
   describeKey: describeKey,
+  describePrivateKey: describePrivateKey,
+  describeCertificateKey: describeCertificateKey,
   pemBlocks: pemBlocks,
   pkcs12Kdf: pkcs12Kdf
 };

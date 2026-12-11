@@ -5584,6 +5584,12 @@ function buildJobs() {
     script: "wstrust_response_security.js",
     env: {},
   });
+  jobs.push({
+    name: "WS-Trust key formats: EC (ECDSA, ECDH-ES), EdDSA, ML-DSA, " +
+          "SLH-DSA and ML-KEM keys from PEM, DER, PKCS#8 and PKCS#12",
+    script: "wstrust_key_formats.js",
+    env: {},
+  });
 
   // FRODOKEM AND eFRODOKEM AGAINST THE PUBLISHED VECTORS. A pure-Node test of
   // client/src/frodokem.js, which is the only cryptographic primitive in this

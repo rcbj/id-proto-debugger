@@ -237,6 +237,87 @@ function rsaSign(privateKeyPem, hash, octets, pad, forceForge) {
   return forge.util.binary.raw.encode(sig);
 }
 
+// --- ECDSA and EdDSA from a PEM private key ---------------------------------
+// The WS-Security signer takes an EC or Ed25519 / Ed448 key as it takes an
+// RSA one: a PKCS#8 PEM, whatever form the page read it from. The signature
+// is crypto_provider.js's.
+//
+// **AN XML ECDSA SIGNATURE IS r || s, NOT DER** (RFC 4051 section 3.3.1,
+// kept by RFC 6931 and RFC 9231): each integer left-padded to the curve's
+// field size, so P-256 is 64 octets, P-384 96 and P-521 132. The DER
+// Ecdsa-Sig-Value X.509 and TLS use is wrong here, and a verifier that is
+// handed one fails it as a forgery. crypto_provider.js's sign() answers r || s
+// unless it is asked for DER, which is why nothing below converts.
+//
+// THE HASH IS THE SignatureMethod's, AND THE CURVE IS THE KEY'S. The
+// xmldsig-more URIs name a digest and no curve, so a P-384 key under
+// ecdsa-sha256 is a legal pair; `hash` overrides the provider's default for
+// the curve, exactly as X.509's ecdsa-with-SHA* pairs do.
+var ECDSA_BY_CURVE = {
+  'P-256': 'ecdsa-p256-sha256',
+  'P-384': 'ecdsa-p384-sha384',
+  'P-521': 'ecdsa-p521-sha512',
+  'secp256k1': 'ecdsa-secp256k1-sha256'
+};
+
+// Sign `octets` (a binary string) under the ECDSA or EdDSA SIG_METHODS entry
+// `spec` with a PEM private key; the signature comes back as a binary
+// string, as rsaSign()'s does.
+function keySign(privateKeyPem, spec, octets) {
+  log.debug("Entering keySign(). family=" + spec.family);
+  var key;
+  try {
+    key = provider.importKey(String(privateKeyPem));
+  } catch (e) {
+    log.debug("Leaving keySign(). Unreadable key.");
+    throw new Error('the signing key is not a PEM private key: ' + e.message);
+  }
+  var msg = forge.util.binary.raw.decode(octets);
+  var sig;
+  if (spec.family === 'ecdsa') {
+    if (key.type !== 'ec' || !ECDSA_BY_CURVE[key.curve]) {
+      log.debug("Leaving keySign(). Not an EC key.");
+      throw new Error(spec.label + ' needs an EC private key (P-256, P-384 ' +
+          'or P-521); this one is ' + (key.curve || key.alg || key.type) +
+          '.');
+    }
+    sig = provider.sign(ECDSA_BY_CURVE[key.curve], key, msg,
+                        { hash: spec.hash });
+  } else if (spec.family === 'eddsa') {
+    if (key.type !== 'okp' || key.curve !== spec.curve) {
+      log.debug("Leaving keySign(). Not the method's curve.");
+      throw new Error(spec.label + ' needs an ' + spec.curve + ' private ' +
+          'key; this one is ' + (key.curve || key.alg || key.type) + '.');
+    }
+    sig = provider.sign(spec.curve === 'Ed448' ? 'ed448' : 'ed25519', key,
+                        msg);
+  } else {
+    log.debug("Leaving keySign(). Not ECDSA or EdDSA.");
+    throw new Error('keySign: ' + (spec.label || spec.family) + ' is not an ' +
+        'ECDSA or EdDSA method.');
+  }
+  log.debug("Leaving keySign().");
+  return forge.util.binary.raw.encode(sig);
+}
+
+// The SignatureMethods signWsSecurity() signs with a PEM key: RSA, ECDSA and
+// EdDSA. Null when `sigAlg` is one of them, else the refusal's text.
+function keySigAlgRefusal(sigAlg, who) {
+  log.debug("Entering keySigAlgRefusal(). sigAlg=" + sigAlg);
+  var m = SIG_METHODS[sigAlg];
+  var families = ['rsa', 'ecdsa', 'eddsa'];
+  if (m && families.indexOf(m.family) >= 0) {
+    log.debug("Leaving keySigAlgRefusal(). " + m.family + ".");
+    return null;
+  }
+  var known = Object.keys(SIG_METHODS).filter(function (u) {
+    return families.indexOf(SIG_METHODS[u].family) >= 0;
+  });
+  log.debug("Leaving keySigAlgRefusal(). Refused.");
+  return who + ': SignatureMethod ' + sigAlg + ' is not an RSA, ECDSA or ' +
+      'EdDSA method this signer implements (' + known.join(', ') + ').';
+}
+
 // --- Canonical XML 1.0 over a DOM element ----------------------------------
 // Exclusive C14N renders on each element only the namespace declarations it
 // *visibly utilizes* (its own prefix + the prefixes of namespace-qualified
@@ -910,6 +991,210 @@ function toBinaryString(value) {
   return forge.util.binary.raw.encode(new Uint8Array(value));
 }
 
+// ---------------------------------------------------------------------------
+// ECDH-ES KEY AGREEMENT (XML Encryption 1.1 section 5.6.4), for an EC
+// recipient. A recipient whose certificate holds an EC key has nothing RSA to
+// transport a content key to, so the sender makes an EPHEMERAL key pair on the
+// recipient's curve, agrees a secret with the recipient's public key, derives
+// a key-encryption key from it with section 5.4.1's ConcatKDF, and wraps the
+// content key under that with an AES key wrap (section 5.7.2). The ephemeral
+// public key travels in <xenc:OriginatorKeyInfo> as a dsig11:ECKeyValue, the
+// recipient's certificate in <xenc:RecipientKeyInfo>.
+//
+// iya-sts writes exactly this when it encrypts a WS-Trust response to an EC
+// requester certificate (common/crypto.js, encryptElement()): an EncryptedKey
+// whose EncryptionMethod is kw-aes128/192/256, ConcatKDF over SHA-256 with
+// AlgorithmID the wrap's URI and both party infos empty, and it reads the same
+// form back from a request. Its reader also takes an AgreementMethod straight
+// under EncryptedData/KeyInfo, whose agreed key IS the content key; so does
+// decryptXml() here.
+//
+// **EACH ConcatKDFParams ATTRIBUTE IS A BIT STRING WITH A LEADING PAD-COUNT
+// OCTET**: "00" followed by the octets. The pad octet is not part of the
+// OtherInfo, and reading it as data agrees with a matching bug and with
+// nobody else. A partial final octet (a non-zero pad count) is refused.
+// ---------------------------------------------------------------------------
+var ECDH_ES_URI = XENC11_NS + 'ECDH-ES';
+var CONCAT_KDF_URI = XENC11_NS + 'ConcatKDF';
+var KW_AES_BYTES = {};
+KW_AES_BYTES[XENC_NS + 'kw-aes128'] = 16;
+KW_AES_BYTES[XENC_NS + 'kw-aes192'] = 24;
+KW_AES_BYTES[XENC_NS + 'kw-aes256'] = 32;
+// The named curves an ECKeyValue names, by OID URN, with the provider's key
+// spec for a point on each.
+var XML_EC_CURVES = {
+  'urn:oid:1.2.840.10045.3.1.7': { curve: 'P-256', spec: 'ec-p256' },
+  'urn:oid:1.3.132.0.34': { curve: 'P-384', spec: 'ec-p384' },
+  'urn:oid:1.3.132.0.35': { curve: 'P-521', spec: 'ec-p521' }
+};
+// The ConcatKDF's digest (a ds:DigestMethod). SHA-1 is not here: iya-sts
+// refuses it, and nothing else this page talks to writes it.
+var CONCAT_KDF_HASHES = {};
+CONCAT_KDF_HASHES[XENC_NS + 'sha256'] = 'sha256';
+CONCAT_KDF_HASHES['http://www.w3.org/2001/04/xmldsig-more#sha384'] = 'sha384';
+CONCAT_KDF_HASHES[XENC_NS + 'sha512'] = 'sha512';
+
+function hexOfBytes(b) {
+  log.debug("Entering hexOfBytes().");
+  var out = '';
+  for (var i = 0; i < b.length; i++) {
+    out += (b[i] < 16 ? '0' : '') + b[i].toString(16);
+  }
+  log.debug("Leaving hexOfBytes().");
+  return out.toUpperCase();
+}
+
+// A ConcatKDFParams attribute's octets, less its pad-count octet; empty when
+// the attribute is absent.
+function concatKdfBits(el, name) {
+  log.debug("Entering concatKdfBits(). " + name);
+  var text = String(el.getAttribute(name) || '');
+  if (!text) {
+    log.debug("Leaving concatKdfBits(). Absent.");
+    return new Uint8Array(0);
+  }
+  if (!/^([0-9A-Fa-f]{2})+$/.test(text)) {
+    log.debug("Leaving concatKdfBits(). Not hexBinary.");
+    throw new Error('The ConcatKDFParams ' + name + ' is not hexBinary.');
+  }
+  var bytes = new Uint8Array(text.length / 2);
+  for (var i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(text.substr(2 * i, 2), 16);
+  }
+  if (bytes[0] !== 0) {
+    log.debug("Leaving concatKdfBits(). A partial octet.");
+    throw new Error('The ConcatKDFParams ' + name + ' declares ' + bytes[0] +
+        ' padding bits; only whole octets are read here.');
+  }
+  log.debug("Leaving concatKdfBits().");
+  return bytes.subarray(1);
+}
+
+// The XML Encryption <xenc:EncryptedKey> for `contentKey` (bytes) wrapped
+// under a key agreed with ECDH-ES with `recipient` (the provider's EC public
+// key), naming the recipient by its certificate.
+function ecdhEsEncryptedKeyXml(recipient, certB64, contentKey, wrapUri) {
+  log.debug("Entering ecdhEsEncryptedKeyXml(). curve=" + recipient.curve);
+  var oid = Object.keys(XML_EC_CURVES).filter(function (u) {
+    return XML_EC_CURVES[u].curve === recipient.curve;
+  })[0];
+  if (!oid) {
+    log.debug("Leaving ecdhEsEncryptedKeyXml(). Unknown curve.");
+    throw new Error('The recipient\'s EC key is on ' + recipient.curve +
+        '; ECDH-ES here agrees over P-256, P-384 and P-521.');
+  }
+  var ephemeral = provider.generateKeyPair(XML_EC_CURVES[oid].spec);
+  var z = provider.ecdh(ephemeral, recipient);
+  var algorithmId = forge.util.binary.raw.decode(
+      forge.util.encodeUtf8(wrapUri));
+  var kek = provider.concatKdf('sha256', z, KW_AES_BYTES[wrapUri],
+                               algorithmId);
+  var wrapped = provider.aesKwWrap(kek, contentKey);
+  // The uncompressed point, 04 || x || y, which is what PublicKey holds.
+  var point = ephemeral.publicKey;
+  log.debug("Leaving ecdhEsEncryptedKeyXml().");
+  return '<xenc:EncryptedKey>' +
+      '<xenc:EncryptionMethod Algorithm="' + wrapUri + '"/>' +
+      '<ds:KeyInfo><xenc:AgreementMethod Algorithm="' + ECDH_ES_URI + '">' +
+        '<xenc11:KeyDerivationMethod xmlns:xenc11="' + XENC11_NS + '" ' +
+            'Algorithm="' + CONCAT_KDF_URI + '">' +
+          '<xenc11:ConcatKDFParams AlgorithmID="00' +
+              hexOfBytes(algorithmId) + '" PartyUInfo="00" ' +
+              'PartyVInfo="00">' +
+            '<ds:DigestMethod Algorithm="' + XENC_NS + 'sha256"/>' +
+          '</xenc11:ConcatKDFParams></xenc11:KeyDerivationMethod>' +
+        '<xenc:OriginatorKeyInfo><ds:KeyValue>' +
+          '<dsig11:ECKeyValue xmlns:dsig11="' +
+              'http://www.w3.org/2009/xmldsig11#">' +
+            '<dsig11:NamedCurve URI="' + oid + '"/>' +
+            '<dsig11:PublicKey>' + forge.util.encode64(bin(point)) +
+            '</dsig11:PublicKey></dsig11:ECKeyValue>' +
+        '</ds:KeyValue></xenc:OriginatorKeyInfo>' +
+        '<xenc:RecipientKeyInfo><ds:X509Data><ds:X509Certificate>' + certB64 +
+            '</ds:X509Certificate></ds:X509Data></xenc:RecipientKeyInfo>' +
+      '</xenc:AgreementMethod></ds:KeyInfo>' +
+      '<xenc:CipherData><xenc:CipherValue>' +
+          forge.util.encode64(bin(wrapped)) +
+      '</xenc:CipherValue></xenc:CipherData>' +
+    '</xenc:EncryptedKey>';
+}
+
+// ECDH-ES read backwards: `keyBytes` of key agreed between the originator's
+// ephemeral key in `agreement` and our EC private key, derived with the
+// ConcatKDF the document states — every parameter read, none assumed.
+function agreedKeyXml(agreement, privateKeyPem, keyBytes) {
+  log.debug("Entering agreedKeyXml(). " + keyBytes + " bytes.");
+  if (agreement.getAttribute('Algorithm') !== ECDH_ES_URI) {
+    log.debug("Leaving agreedKeyXml(). Not ECDH-ES.");
+    throw new Error('The AgreementMethod is ' +
+        agreement.getAttribute('Algorithm') + '; ECDH-ES is the one read ' +
+        'here.');
+  }
+  var kdf = firstByLocal(agreement, 'KeyDerivationMethod');
+  if (!kdf || kdf.getAttribute('Algorithm') !== CONCAT_KDF_URI) {
+    log.debug("Leaving agreedKeyXml(). Not ConcatKDF.");
+    throw new Error('The ECDH-ES agreement derives its key with ' +
+        ((kdf && kdf.getAttribute('Algorithm')) || 'no KeyDerivationMethod') +
+        '; ConcatKDF is the one read here.');
+  }
+  var params = firstByLocal(kdf, 'ConcatKDFParams');
+  var digestEl = params ? firstByLocal(params, 'DigestMethod') : null;
+  var hash = digestEl ? CONCAT_KDF_HASHES[digestEl.getAttribute('Algorithm')]
+                      : null;
+  if (!params || !hash) {
+    log.debug("Leaving agreedKeyXml(). No usable digest.");
+    throw new Error('The ConcatKDF names no digest read here (SHA-256, ' +
+        'SHA-384 or SHA-512).');
+  }
+  var otherInfo = cbytesConcat(['AlgorithmID', 'PartyUInfo', 'PartyVInfo',
+      'SuppPubInfo', 'SuppPrivInfo'].map(function (name) {
+    return concatKdfBits(params, name);
+  }));
+  var originator = firstByLocal(agreement, 'OriginatorKeyInfo');
+  var ecValue = originator ? firstByLocal(originator, 'ECKeyValue') : null;
+  var curveEl = ecValue ? firstByLocal(ecValue, 'NamedCurve') : null;
+  var pointEl = ecValue ? firstByLocal(ecValue, 'PublicKey') : null;
+  var curve = curveEl ? XML_EC_CURVES[curveEl.getAttribute('URI')] : null;
+  if (!curve || !pointEl) {
+    log.debug("Leaving agreedKeyXml(). No originator key.");
+    throw new Error('The agreement carries no originator ECKeyValue on ' +
+        'P-256, P-384 or P-521.');
+  }
+  if (!privateKeyPem) {
+    log.debug("Leaving agreedKeyXml(). No private key.");
+    throw new Error('ECDH-ES needs the recipient\'s EC private key.');
+  }
+  var mine = provider.importKey(String(privateKeyPem));
+  if (mine.type !== 'ec' || mine.curve !== curve.curve) {
+    log.debug("Leaving agreedKeyXml(). Not the agreement's curve.");
+    throw new Error('The response was encrypted with ECDH-ES on ' +
+        curve.curve + ' and the decryption key is ' +
+        (mine.curve || mine.alg || mine.type) + '.');
+  }
+  var theirs = provider.importKey(unbin(forge.util.decode64(
+      String(pointEl.textContent || '').replace(/\s+/g, ''))),
+      { format: 'raw', type: curve.spec });
+  var z = provider.ecdh(mine, theirs);
+  log.debug("Leaving agreedKeyXml().");
+  return provider.concatKdf(hash, z, keyBytes, otherInfo);
+}
+
+function cbytesConcat(parts) {
+  log.debug("Entering cbytesConcat().");
+  var total = 0;
+  parts.forEach(function (p) {
+    total += p.length;
+  });
+  var out = new Uint8Array(total);
+  var at = 0;
+  parts.forEach(function (p) {
+    out.set(p, at);
+    at += p.length;
+  });
+  log.debug("Leaving cbytesConcat().");
+  return out;
+}
+
 function encryptXml(xml, opts) {
   log.debug("Entering encryptXml().");
   opts = opts || {};
@@ -935,14 +1220,40 @@ function encryptXml(xml, opts) {
   if (!String(certField).trim()) throw new Error('No encryption certificate ' +
       '— paste a recipient certificate.');
   var certB64 = certPemToB64(certField);
-  var cert = forge.pki.certificateFromPem(pemWrapCert(certField));
-  var pub = cert.publicKey;
+  // AN EC RECIPIENT HAS NO KEY TO TRANSPORT TO: the content key is wrapped
+  // under a key agreed with ECDH-ES instead (ecdhEsEncryptedKeyXml()), as
+  // iya-sts does for an EC certificate, whatever the Key Transport menu
+  // says. forge reads RSA certificates only, so the key is the provider's.
+  var recipientKey = null;
+  try {
+    recipientKey = provider.importKey(pemWrapCert(certField));
+  } catch (e) {
+    log.debug("Caught in encryptXml(): " + e.message + "; forge reads it.");
+    recipientKey = null;
+  }
+  var ecRecipient = !!recipientKey && recipientKey.type === 'ec';
+  var pub = ecRecipient ? null
+    : forge.pki.certificateFromPem(pemWrapCert(certField)).publicKey;
 
   var plaintext = encPlaintext(xml, c14nMode, type);
   var ptBytes = forge.util.encodeUtf8(plaintext);
   var sessionKey = randomBin(spec.keyBytes);
   var cipherValue = encryptData(spec, sessionKey, ptBytes);
   var cipherB64 = forge.util.encode64(cipherValue);
+
+  if (ecRecipient) {
+    log.debug("Leaving encryptXml(). ECDH-ES.");
+    return '<xenc:EncryptedData xmlns:xenc="' + XENC_NS + '" Type="' + type +
+        '">' +
+        '<xenc:EncryptionMethod Algorithm="' + dataAlg + '"/>' +
+        '<ds:KeyInfo xmlns:ds="' + DS_NS + '">' +
+          ecdhEsEncryptedKeyXml(recipientKey, certB64, unbin(sessionKey),
+              KW_AES_BYTES[keyAlg] ? keyAlg : XENC_NS + 'kw-aes256') +
+        '</ds:KeyInfo>' +
+        '<xenc:CipherData><xenc:CipherValue>' + cipherB64 +
+            '</xenc:CipherValue></xenc:CipherData>' +
+      '</xenc:EncryptedData>';
+  }
 
   var keyMethodInner = '';
   var digestUri = opts.digest || (XENC_NS + 'sha256');
@@ -1044,14 +1355,19 @@ function signWsSecurity(soapXml, opts) {
     log.debug("Leaving signWsSecurity(). No private key.");
     throw new Error('signWsSecurity: privateKeyPem is required.');
   }
-  var refusal = pqSpec ? null : rsaSigAlgRefusal(sigAlg, 'signWsSecurity');
+  var refusal = pqSpec ? null : keySigAlgRefusal(sigAlg, 'signWsSecurity');
   if (refusal) {
-    log.debug("Leaving signWsSecurity(). Not an RSA SignatureMethod.");
+    log.debug("Leaving signWsSecurity(). Not a SignatureMethod it signs.");
     throw new Error(refusal);
   }
-  var spec = pqSpec
-    ? { md: function () { return forgeMdFor(pqSpec.digestUri); },
-        digestUri: pqSpec.digestUri }
+  // ECDSA and EdDSA (#639's key formats) sign through keySign(); RSA keeps
+  // sigAlgSpec() and rsaSign(), byte for byte what it was.
+  var keySpec = (!pqSpec && SIG_METHODS[sigAlg].family !== 'rsa')
+    ? SIG_METHODS[sigAlg] : null;
+  var methodSpec = pqSpec || keySpec;
+  var spec = methodSpec
+    ? { md: function () { return forgeMdFor(methodSpec.digestUri); },
+        digestUri: methodSpec.digestUri }
     : sigAlgSpec(sigAlg);
 
   var doc = parseXmlStrict(soapXml, 'the SOAP envelope to sign');
@@ -1115,6 +1431,9 @@ function signWsSecurity(soapXml, opts) {
     var rawSig = opts.signer(forge.util.encodeUtf8(siCanon), pqSpec, sigAlg);
     sigVal = typeof rawSig === 'string' ? forge.util.encode64(rawSig)
       : forge.util.encode64(forge.util.binary.raw.encode(rawSig));
+  } else if (keySpec) {
+    sigVal = forge.util.encode64(keySign(opts.privateKeyPem, keySpec,
+        forge.util.encodeUtf8(siCanon)));
   } else {
     sigVal = forge.util.encode64(rsaSign(opts.privateKeyPem,
         spec.md().algorithm, forge.util.encodeUtf8(siCanon), spec.pad));
@@ -1695,7 +2014,8 @@ function verifyXmlSignatureTrusted(xml, trustedCerts, optionsFor) {
 // the plaintext XML. Handles the same algorithm set encryptXml produces
 // (AES-GCM/CBC + 3DES-CBC data; RSA-OAEP / RSA-OAEP-MGF1P / RSA-1_5 key wrap).
 //
-// opts: { privateKeyPem }  (the recipient's RSA private key, PEM)
+// opts: { privateKeyPem }  (the recipient's RSA private key, PEM — or its EC
+//        key, for an EncryptedKey wrapped under a key agreed with ECDH-ES)
 function directChildByLocal(el, name) {
   log.debug("Entering directChildByLocal().");
   var c = el.firstChild;
@@ -1782,6 +2102,30 @@ function decryptXml(xml, opts) {
   var dataAlg = emEl ? emEl.getAttribute('Algorithm') : '';
   var spec = dataAlgSpec(dataAlg);
 
+  // AN AGREEMENT STRAIGHT UNDER EncryptedData/KeyInfo: the key ECDH-ES
+  // agrees IS the content key, and there is no EncryptedKey to look for.
+  var dataKeyInfo = directChildByLocal(ed, 'KeyInfo');
+  var directAgreement = dataKeyInfo
+    ? directChildByLocal(dataKeyInfo, 'AgreementMethod') : null;
+  if (directAgreement) {
+    var agreed = bin(agreedKeyXml(directAgreement, opts.privateKeyPem,
+                                  spec.keyBytes));
+    var directB64 = cipherValueOf(ed);
+    if (!directB64) {
+      log.debug("Leaving decryptXml(). Agreed, no data.");
+      throw new Error('EncryptedData has no CipherValue.');
+    }
+    var directPlain = decryptData(spec, agreed,
+                                  forge.util.decode64(directB64));
+    if (directPlain === null) {
+      log.debug("Leaving decryptXml(). Agreed key did not open it.");
+      throw new Error('data decryption failed with the key agreed by ' +
+          'ECDH-ES (wrong private key, or corrupted ciphertext).');
+    }
+    log.debug("Leaving decryptXml(). ECDH-ES, direct.");
+    return forge.util.decodeUtf8(directPlain);
+  }
+
   // The wrapped session key may be nested in EncryptedData/KeyInfo, or a
   // sibling <xenc:EncryptedKey> (referenced by a ds:RetrievalMethod) — the
   // layout Keycloak and other IdPs emit. WS-Security 1.1 section 9 puts
@@ -1813,22 +2157,47 @@ function decryptXml(xml, opts) {
   }
   var wrapped = forge.util.decode64(wrappedB64);
   var sessionKey;
-  try {
-    var digEl = kmEl ? firstByLocal(kmEl, 'DigestMethod') : null;
-    var digestUri = digEl ? digEl.getAttribute('Algorithm') : (XENC_NS +
-        'sha256');
-    // xenc11 rsa-oaep's MGF defaults to MGF1-SHA1 when absent; for
-    // rsa-oaep-mgf1p it is fixed to SHA-1 (keyTransport()).
-    var mgfEl = kmEl ? firstByLocal(kmEl, 'MGF') : null;
-    var mgfUri = mgfEl ? mgfEl.getAttribute('Algorithm') : (XENC11_NS +
-        'mgf1sha1');
-    var transport = keyTransport(keyAlg, digestUri, mgfUri);
-    sessionKey = bin(provider.rsaDecrypt(transport.alg,
-        provider.importKey(String(opts.privateKeyPem)), unbin(wrapped),
-        transport.opts));
-  } catch (e) {
-    throw new Error('could not unwrap the session key (wrong private key or ' +
-                    'key-transport algorithm mismatch): ' + e.message);
+  // AN AES KEY WRAP UNDER A KEY AGREED WITH ECDH-ES (an EC recipient): what
+  // iya-sts writes for an EC requester certificate.
+  var ekKeyInfo = directChildByLocal(ek, 'KeyInfo');
+  var agreement = ekKeyInfo
+    ? directChildByLocal(ekKeyInfo, 'AgreementMethod') : null;
+  if (agreement || KW_AES_BYTES[keyAlg]) {
+    if (!agreement || !KW_AES_BYTES[keyAlg]) {
+      log.debug("Leaving decryptXml(). Agreement without a key wrap.");
+      throw new Error('An ECDH-ES agreement wraps the content key with ' +
+          'kw-aes128/192/256, and this EncryptedKey is ' + keyAlg +
+          (agreement ? '' : ' with no AgreementMethod') + '.');
+    }
+    var kek = agreedKeyXml(agreement, opts.privateKeyPem,
+                           KW_AES_BYTES[keyAlg]);
+    try {
+      sessionKey = bin(provider.aesKwUnwrap(kek, unbin(wrapped)));
+    } catch (e) {
+      log.debug("Caught in decryptXml(): " + e.message);
+      throw new Error('could not unwrap the session key with the key ' +
+          'agreed by ECDH-ES (wrong private key): ' + e.message);
+    }
+  }
+  if (!sessionKey) {
+    try {
+      var digEl = kmEl ? firstByLocal(kmEl, 'DigestMethod') : null;
+      var digestUri = digEl ? digEl.getAttribute('Algorithm') : (XENC_NS +
+          'sha256');
+      // xenc11 rsa-oaep's MGF defaults to MGF1-SHA1 when absent; for
+      // rsa-oaep-mgf1p it is fixed to SHA-1 (keyTransport()).
+      var mgfEl = kmEl ? firstByLocal(kmEl, 'MGF') : null;
+      var mgfUri = mgfEl ? mgfEl.getAttribute('Algorithm') : (XENC11_NS +
+          'mgf1sha1');
+      var transport = keyTransport(keyAlg, digestUri, mgfUri);
+      sessionKey = bin(provider.rsaDecrypt(transport.alg,
+          provider.importKey(String(opts.privateKeyPem)), unbin(wrapped),
+          transport.opts));
+    } catch (e) {
+      log.debug("Caught in decryptXml(): " + e.message);
+      throw new Error('could not unwrap the session key (wrong private key ' +
+                      'or key-transport algorithm mismatch): ' + e.message);
+    }
   }
 
   var dataB64 = cipherValueOf(ed);
@@ -2199,6 +2568,18 @@ SIG_METHODS['http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512'] =
   { family: 'ecdsa', hash: 'sha512', keyKind: 'ec',
     digestUri: 'http://www.w3.org/2001/04/xmlenc#sha512',
     label: 'ECDSA-SHA512' };
+// EdDSA (RFC 9231 section 2.3.12): Ed25519 and Ed448 hash internally, so the
+// method names no digest and `digestUri` is only the default pairing for a
+// Reference, of comparable strength. iya-sts verifies both in a WS-Security
+// header (its algorithm registry's `xml` rows).
+SIG_METHODS['http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519'] =
+  { family: 'eddsa', curve: 'Ed25519', keyKind: 'okp',
+    digestUri: 'http://www.w3.org/2001/04/xmlenc#sha256',
+    label: 'EdDSA Ed25519 (RFC 9231)' };
+SIG_METHODS['http://www.w3.org/2021/04/xmldsig-more#eddsa-ed448'] =
+  { family: 'eddsa', curve: 'Ed448', keyKind: 'okp',
+    digestUri: 'http://www.w3.org/2001/04/xmlenc#sha512',
+    label: 'EdDSA Ed448 (RFC 9231)' };
 SIG_METHODS['http://www.w3.org/2000/09/xmldsig#hmac-sha1'] =
   { family: 'hmac', hash: 'sha1', keyKind: 'secret',
     digestUri: 'http://www.w3.org/2000/09/xmldsig#sha1',
@@ -3615,6 +3996,10 @@ function verifyQueryString(queryString, opts) {
 module.exports = {
   forge: forge,
   rsaSigAlgRefusal: rsaSigAlgRefusal,
+  keySigAlgRefusal: keySigAlgRefusal,
+  keySign: keySign,
+  ECDH_ES_URI: ECDH_ES_URI,
+  KW_AES_BYTES: KW_AES_BYTES,
   DS_NS: DS_NS,
   XENC_NS: XENC_NS,
   XENC11_NS: XENC11_NS,

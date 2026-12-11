@@ -603,16 +603,59 @@ function decryptionKeyPem() {
   // AN ML-KEM KEY (RFC 9935; PKCS#8, or hex of the expanded key): iya-sts
   // encrypts to the application's wstrustEncryptionCertificate, which may
   // hold one, and an ML-KEM EncryptedKey is decapsulated, not unwrapped.
-  var kem = pqKeys.kemDecryptionOptions(text, xdPqc.kemFor);
+  var password = pwEl ? pwEl.value : '';
+  var kem = pqKeys.kemDecryptionOptions(text, xdPqc.kemFor, password);
   if (kem) {
     log.debug("Leaving decryptionKeyPem(). " + kem.alg);
     return { options: { kem: kem.kem, kemPrivateKey: kem.kemPrivateKey },
              description: kem.alg };
   }
-  var read = keyImport.readPrivateKey(text, pwEl ? pwEl.value : '');
+  var read = keyImport.readPrivateKey(text, password);
+  // An RSA key unwraps (key transport) and an EC key agrees (ECDH-ES, what
+  // iya-sts encrypts to an EC requester certificate with); a signature-only
+  // key opens nothing, and saying so beats a failure inside the unwrap.
+  if (read.key.type !== 'rsa' && read.key.type !== 'ec') {
+    log.debug("Leaving decryptionKeyPem(). Not a decryption key.");
+    throw new Error('The ' + read.description + ' key cannot decrypt: a ' +
+        'response is opened with an RSA key (key transport), an EC key ' +
+        '(ECDH-ES) or an ML-KEM key. An application\'s ' +
+        'wstrustEncryptionCertificate names the key it was encrypted to.');
+  }
   log.debug("Leaving decryptionKeyPem(). " + read.description);
   read.options = { privateKeyPem: read.pem };
   return read;
+}
+
+// Read a private key file (PEM or DER: PKCS#8, encrypted PKCS#8, PKCS#1,
+// SEC1, an ML-KEM PKCS#8 in any of its forms) into the Decryption Key field,
+// in the browser. A PKCS#12 goes through Import PKCS#12.
+function loadDecryptionKeyFile(input) {
+  log.debug("Entering loadDecryptionKeyFile().");
+  var file = input && input.files && input.files[0];
+  if (!file) {
+    log.debug("Leaving loadDecryptionKeyFile(). No file.");
+    return false;
+  }
+  var reader = new FileReader();
+  reader.onload = function () {
+    var bytes = new Uint8Array(reader.result);
+    var text = new TextDecoder().decode(bytes);
+    if (/-----BEGIN /.test(text)) {
+      setVal('wst_dec_key', text.trim());
+    } else {
+      // A DER key: kept as bare base64, which every reader here accepts.
+      setVal('wst_dec_key', xd.forge.util.encode64(
+          xd.forge.util.binary.raw.encode(bytes)));
+    }
+    var pwEl = el('wst_dec_key_password');
+    setVal('wst_dec_status', 'Loaded ' +
+           keyImport.describePrivateKey(el('wst_dec_key').value,
+                                        pwEl ? pwEl.value : '') +
+           ' from ' + file.name + '.');
+  };
+  reader.readAsArrayBuffer(file);
+  log.debug("Leaving loadDecryptionKeyFile().");
+  return false;
 }
 
 // The token after decryption: what <wst:RequestedSecurityToken> holds in the
@@ -721,6 +764,7 @@ function importDecryptionP12() {
       setVal('wst_dec_key_password', '');
       setVal('wst_dec_status', 'Imported the ' + p12.description + ' key' +
              (p12.friendlyName ? ' "' + p12.friendlyName + '"' : '') +
+             (p12.certPem ? ' and its certificate' : '') +
              ' from ' + file.name + '.' +
              (p12.notes.length ? ' ' + p12.notes.join(' ') : ''));
     } catch (e) {
@@ -1202,6 +1246,7 @@ module.exports = {
   validateTokenSignature,
   decryptToken,
   importDecryptionP12,
+  loadDecryptionKeyFile,
   verifyMessage,
   trustSettingsChanged,
   loadCaFiles,

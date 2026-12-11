@@ -998,6 +998,11 @@ COPY tests/xmldsig_pqc.js ./
 COPY client/src/wss_verify.js client/src/key_import.js \
      client/src/pq_xml_keys.js ./
 COPY tests/wstrust_response_security.js ./
+# The EC, EdDSA and post-quantum key formats both WS-Trust pages read. Its
+# subjects are the same flat copies as the job above's; tests/openssl35.js is
+# flat for the PKI jobs, and the `openssl` binary above writes the classical
+# fixtures.
+COPY tests/wstrust_key_formats.js ./
 # FrodoKEM against the reference implementation's own Known Answer Tests. The
 # SUBJECT needs no flat copy — client/src/frodokem.js is in the tree `COPY
 # client/src` stages — but the VECTORS are data beside the test and their
