@@ -203,11 +203,18 @@ function loadPage(name, storage, opts) {
   log.debug("Entering loadPage(). " + name);
   const o = opts || {};
   const htmlFile = o.html || path.join(PUBLIC, name + ".html");
-  const html = fs.readFileSync(htmlFile, "utf8")
-    .replace(/<script[\s\S]*?<\/script>/g, "");
+  const html = fs.readFileSync(htmlFile, "utf8");
+  // jsdom runs no script and fetches no resource unless asked, so the
+  // page's own <script> elements are inert; they are removed from the
+  // parsed tree (not by a regex over the markup) so that only the module
+  // this test requires below drives the page.
   const dom = new JSDOM(html, { url: "https://localhost:3000/" + name +
                                      ".html" });
   const w = dom.window;
+  Array.prototype.slice.call(w.document.querySelectorAll("script"))
+    .forEach(function (s) {
+      s.remove();
+    });
   Object.defineProperty(w, "crypto", { value: crypto.webcrypto });
   // Node's own `navigator` is a getter, so each global is defined rather
   // than assigned.
