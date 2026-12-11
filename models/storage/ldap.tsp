@@ -16,6 +16,9 @@ namespace IdProtoDebugger.Storage;
 @storageGroup("client/src/ldap.js")
 model LdapKeys {
   @storageKey(#{ class: "ordinary" })
+  ldap_authz_id: unknown;
+
+  @storageKey(#{ class: "ordinary" })
   ldap_base_dn: unknown;
 
   @storageKey(#{ class: "ordinary" })
@@ -44,6 +47,9 @@ model LdapKeys {
 
   @storageKey(#{ class: "ordinary" })
   ldap_group_description: unknown;
+
+  @storageKey(#{ class: "ordinary" })
+  ldap_mechanism: unknown;
 
   @storageKey(#{ class: "ordinary" })
   ldap_search_attributes: unknown;
