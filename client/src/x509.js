@@ -1174,6 +1174,22 @@ var PROFILES = {
     years: 3,
     keyUsage: ['keyEncipherment', 'dataEncipherment']
   },
+  // ONE key that both SIGNS and is ENCRYPTED TO, which is what a SAML service
+  // provider, a WS-Federation relying party and a WS-Trust requestor each
+  // generate on their pages: the same pair signs the AuthnRequest (or the
+  // sign-in request, or the RST's WS-Security header) and decrypts the
+  // EncryptedAssertion or the encrypted token that comes back. SAML metadata
+  // can name one certificate under both `use="signing"` and
+  // `use="encryption"`, and a validator that checks KeyUsage refuses
+  // whichever half the certificate does not assert. Neither
+  // 'digital-signature' nor 'key-encipherment' alone describes that key, and
+  // 'tls-server' would add a serverAuth EKU that says something untrue.
+  'sign-encrypt': {
+    label: 'Signing + Encryption (SAML / WS-* entity)',
+    cn: 'SignerRecipient',
+    years: 3,
+    keyUsage: ['digitalSignature', 'keyEncipherment']
+  },
   'code-signing': {
     label: 'Code Signing',
     cn: 'CodeSigner',
@@ -1222,7 +1238,8 @@ var PROFILES = {
 
 var PROFILE_ORDER = ['root-ca', 'intermediate-ca', 'issuing-ca', 'tls-server',
                      'tls-client', 'tls-server-client', 'digital-signature',
-                     'key-encipherment', 'code-signing', 'email',
+                     'key-encipherment', 'sign-encrypt', 'code-signing',
+                     'email',
                      'ocsp-responder', 'timestamping', 'smartcard-logon',
                      'kdc'];
 
@@ -3037,6 +3054,263 @@ async function describeCertificate(pemOrDer) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// EVERY FIELD OF A CERTIFICATE, IN RFC 5280 SECTION 4.1's ORDER.
+//
+// describeCertificate() above is a SUMMARY — the subject as one string, the
+// key as "ECDSA P-256", the extensions by name — and it is what the PKI page's
+// lists and the chain checks want. The certificate viewer (cert_viewer.js)
+// wants the opposite: everything that is IN the certificate, including the
+// parts a summary rounds away, because the reason somebody opens a
+// certificate in a debugger is that something refused it and the difference
+// is in a field nobody looks at. So this returns, field by field:
+//
+//   version          the value and how it was encoded (an absent [0] is v1)
+//   serialNumber     hex, decimal and length — a 21-octet serial is a finding
+//   signature        the TBS AlgorithmIdentifier, PARAMETERS INCLUDED, and
+//                    whether it matches the outer one (RFC 5280 4.1.1.2)
+//   issuer, subject  the string AND each attribute by OID and ASN.1 type
+//   validity         each time and whether it is UTCTime or GeneralizedTime
+//   subjectPublicKeyInfo  algorithm and parameters (the curve), the key facts
+//                    an import would give (modulus bits, exponent), and the
+//                    public key octets themselves
+//   issuerUniqueID, subjectUniqueID  hex, or null when absent
+//   extensions       describeCertificate()'s decoding plus the raw extnValue
+//   signatureAlgorithm, signatureValue  the outer identifier and the octets
+//
+// with the summary fields (fingerprints, findings, selfSigned) alongside, so
+// one call is enough for the viewer. No DOM, so tests/cert_viewer_fields.js
+// holds it to OpenSSL's reading of the same certificates in node.
+// ---------------------------------------------------------------------------
+var EXTRA_ALG_NAMES = {
+  '1.2.840.113549.1.1.10': 'RSASSA-PSS',
+  '1.2.840.113549.1.1.14': 'sha224WithRSAEncryption',
+  '1.2.840.10045.4.3.1': 'ecdsa-with-SHA224',
+  '1.3.101.110': 'X25519',
+  '1.3.101.111': 'X448',
+  '1.3.101.113': 'Ed448',
+  '1.2.840.113549.1.1.8': 'MGF1',
+  '2.16.840.1.101.3.4.2.1': 'SHA-256',
+  '2.16.840.1.101.3.4.2.2': 'SHA-384',
+  '2.16.840.1.101.3.4.2.3': 'SHA-512',
+  '1.3.14.3.2.26': 'SHA-1'
+};
+
+var CURVE_OID_NAMES = {
+  '1.2.840.10045.3.1.7': 'P-256 (prime256v1 / secp256r1)',
+  '1.3.132.0.34': 'P-384 (secp384r1)',
+  '1.3.132.0.35': 'P-521 (secp521r1)',
+  '1.3.132.0.10': 'secp256k1',
+  '1.3.36.3.3.2.8.1.1.7': 'brainpoolP256r1',
+  '1.3.36.3.3.2.8.1.1.11': 'brainpoolP384r1',
+  '1.3.36.3.3.2.8.1.1.13': 'brainpoolP512r1'
+};
+
+// ASN.1 universal string tags by number, for naming a DN attribute's type.
+var STRING_TAG_NAMES = { 12: 'UTF8String', 19: 'PrintableString',
+  20: 'TeletexString', 22: 'IA5String', 26: 'VisibleString',
+  28: 'UniversalString', 30: 'BMPString' };
+
+function algName(oid) {
+  log.debug("Entering algName(). " + oid);
+  var name = SIG_OID_NAMES[oid] || PUBKEY_OID_NAMES[oid] ||
+      EXTRA_ALG_NAMES[oid] || EXT_BY_OID[oid] || CURVE_OID_NAMES[oid] || '';
+  log.debug("Leaving algName(). " + name);
+  return name;
+}
+
+// An AlgorithmIdentifier's parameters, said the way they are encoded: ABSENT
+// and NULL are different encodings (RFC 5754 and RFC 8410 each require one of
+// them, and the wrong one is a refusal somewhere), an OBJECT IDENTIFIER is
+// named, and anything else is shown as its DER in hex.
+function describeAlgorithm(algId) {
+  log.debug("Entering describeAlgorithm().");
+  var oid = algId.algorithmId;
+  var params = algId.algorithmParams;
+  var text;
+  if (params === undefined || params === null) {
+    text = 'absent';
+  } else if (params instanceof asn1js.Null) {
+    text = 'NULL';
+  } else if (params instanceof asn1js.ObjectIdentifier) {
+    var pOid = params.valueBlock.toString();
+    text = 'OBJECT IDENTIFIER ' + pOid +
+        (algName(pOid) ? ' (' + algName(pOid) + ')' : '');
+  } else {
+    text = 'DER ' + bytesToHex(new Uint8Array(params.toBER(false)));
+  }
+  log.debug("Leaving describeAlgorithm(). " + oid);
+  return { oid: oid, name: algName(oid), parameters: text };
+}
+
+function describeName(rdn) {
+  log.debug("Entering describeName().");
+  var attributes = ((rdn && rdn.typesAndValues) || []).map(function (tv) {
+    var short = DN_BY_OID[tv.type] || '';
+    var known = short ? DN_ATTRS[short] : null;
+    var tag = tv.value && tv.value.idBlock ? tv.value.idBlock.tagNumber : null;
+    return {
+      oid: tv.type,
+      short: short,
+      label: known ? known.label : tv.type,
+      type: STRING_TAG_NAMES[tag] || (tag === null ? '' : 'tag ' + tag),
+      value: tv.value.valueBlock.value !== undefined
+        ? String(tv.value.valueBlock.value)
+        : String(tv.value.valueBlock.toString())
+    };
+  });
+  log.debug("Leaving describeName(). " + attributes.length + " attribute(s).");
+  return { text: dnToString(rdn), attributes: attributes };
+}
+
+function describeTime(time) {
+  log.debug("Entering describeTime().");
+  var out = { iso: time.value.toISOString(),
+              encoding: time.type === 1 ? 'GeneralizedTime' : 'UTCTime' };
+  log.debug("Leaving describeTime(). " + out.encoding);
+  return out;
+}
+
+// The decimal form of an unsigned big-endian integer, for the serial number:
+// CA/Browser Forum and every log viewer write it in hex, OpenSSL's `-serial`
+// writes hex too, and a ticket from a person usually quotes decimal.
+function bytesToDecimal(bytes) {
+  log.debug("Entering bytesToDecimal().");
+  var digits = [0];
+  for (var i = 0; i < bytes.length; i++) {
+    var carry = bytes[i];
+    for (var j = 0; j < digits.length; j++) {
+      var v = digits[j] * 256 + carry;
+      digits[j] = v % 10;
+      carry = Math.floor(v / 10);
+    }
+    while (carry) {
+      digits.push(carry % 10);
+      carry = Math.floor(carry / 10);
+    }
+  }
+  log.debug("Leaving bytesToDecimal().");
+  return digits.reverse().join('');
+}
+
+// What the SubjectPublicKeyInfo says about its key without importing it:
+// an RSA key's modulus size and exponent from the RSAPublicKey inside the
+// BIT STRING, an EC key's curve from the parameters.
+function keyFacts(spki) {
+  log.debug("Entering keyFacts().");
+  var oid = spki.algorithm.algorithmId;
+  var bits = new Uint8Array(spki.subjectPublicKey.valueBlock.valueHexView);
+  var out = {};
+  if (oid === '1.2.840.113549.1.1.1' || oid === '1.2.840.113549.1.1.10') {
+    var parsed = asn1js.fromBER(bits);
+    var seq = parsed.offset === -1 ? null : parsed.result;
+    if (seq && seq.valueBlock.value && seq.valueBlock.value.length === 2) {
+      var n = new Uint8Array(seq.valueBlock.value[0].valueBlock.valueHexView);
+      var e = new Uint8Array(seq.valueBlock.value[1].valueBlock.valueHexView);
+      var start = 0;
+      while (start < n.length && n[start] === 0) start++;
+      var top = n[start] || 0;
+      var lead = 0;
+      while (top && !(top & 0x80)) {
+        lead++;
+        top = (top << 1) & 0xff;
+      }
+      out.modulusBits = (n.length - start) * 8 - lead;
+      out.publicExponent = bytesToDecimal(e);
+    }
+  } else if (oid === '1.2.840.10045.2.1') {
+    var params = spki.algorithm.algorithmParams;
+    if (params instanceof asn1js.ObjectIdentifier) {
+      var curve = params.valueBlock.toString();
+      out.namedCurve = CURVE_OID_NAMES[curve] || curve;
+    }
+    out.pointFormat = bits[0] === 4 ? 'uncompressed'
+      : (bits[0] === 2 || bits[0] === 3 ? 'compressed' : 'unknown');
+  }
+  log.debug("Leaving keyFacts().");
+  return out;
+}
+
+function uniqueIdHex(value) {
+  log.debug("Entering uniqueIdHex().");
+  var hex = value && value.byteLength
+    ? bytesToHex(new Uint8Array(value)) : null;
+  log.debug("Leaving uniqueIdHex(). " + (hex ? 'present' : 'absent'));
+  return hex;
+}
+
+async function certificateFields(pemOrDer) {
+  log.debug("Entering certificateFields().");
+  var der = typeof pemOrDer === 'string' ? pemToDer(pemOrDer) : pemOrDer;
+  var summary = await describeCertificate(der);
+  var cert = pkijs.Certificate.fromBER(der);
+  var serial = new Uint8Array(cert.serialNumber.valueBlock.valueHexView);
+  var spki = cert.subjectPublicKeyInfo;
+  var keyOctets = new Uint8Array(spki.subjectPublicKey.valueBlock.valueHexView);
+  var sigOctets = new Uint8Array(cert.signatureValue.valueBlock.valueHexView);
+  var inner = describeAlgorithm(cert.signature);
+  var outer = describeAlgorithm(cert.signatureAlgorithm);
+  var rawExtensions = cert.extensions || [];
+  var out = {
+    summary: summary,
+    derOctets: new Uint8Array(der).length,
+    version: {
+      value: (cert.version || 0) + 1,
+      encoded: cert.version ? 'INTEGER ' + cert.version
+        : 'absent (DEFAULT v1)'
+    },
+    serialNumber: { hex: bytesToHex(serial),
+                    decimal: bytesToDecimal(serial),
+                    octets: serial.length },
+    signature: inner,
+    issuer: describeName(cert.issuer),
+    validity: { notBefore: describeTime(cert.notBefore),
+                notAfter: describeTime(cert.notAfter) },
+    subject: describeName(cert.subject),
+    subjectPublicKeyInfo: {
+      algorithm: describeAlgorithm(spki.algorithm),
+      description: summary.publicKey,
+      key: keyFacts(spki),
+      hex: bytesToHex(keyOctets),
+      octets: keyOctets.length
+    },
+    issuerUniqueID: uniqueIdHex(cert.issuerUniqueID),
+    subjectUniqueID: uniqueIdHex(cert.subjectUniqueID),
+    extensions: summary.extensions.map(function (ext, i) {
+      var raw = rawExtensions[i];
+      var value = raw
+        ? new Uint8Array(raw.extnValue.valueBlock.valueHexView) : null;
+      return Object.assign({}, ext, {
+        text: extensionValueText(ext),
+        derHex: value ? bytesToHex(value) : '',
+        octets: value ? value.length : 0
+      });
+    }),
+    signatureAlgorithm: outer,
+    signaturesAgree: inner.oid === outer.oid &&
+        inner.parameters === outer.parameters,
+    signatureValue: { hex: bytesToHex(sigOctets),
+                      octets: sigOctets.length,
+                      unusedBits:
+                          cert.signatureValue.valueBlock.unusedBits || 0 },
+    fingerprints: summary.fingerprints,
+    findings: summary.findings.slice(),
+    selfSigned: summary.selfSigned
+  };
+  if (!out.signaturesAgree) {
+    out.findings.push('The signature AlgorithmIdentifier inside the ' +
+        'TBSCertificate does not match the outer signatureAlgorithm; ' +
+        'RFC 5280 section 4.1.1.2 requires them to be identical.');
+  }
+  if (serial.length > 20) {
+    out.findings.push('The serial number is ' + serial.length + ' octets; ' +
+        'RFC 5280 section 4.1.2.2 allows at most 20.');
+  }
+  log.debug("Leaving certificateFields(). " + out.extensions.length +
+            " extension(s).");
+  return out;
+}
+
 // SHA-1 and SHA-256 over the DER, or nulls.
 //
 // Both digests are Web Crypto, which is absent outside a secure context — and
@@ -3202,6 +3476,24 @@ function sigFromAlgorithmIdentifier(algId) {
   return id ? sigAlg(id) : null;
 }
 
+// The algorithm OID of a public key's SubjectPublicKeyInfo, which is what
+// keyUsageFamily() reads most reliably: it is the key itself rather than a
+// caller's description of it. Null for anything that does not parse, so the
+// caller falls back to its descriptor.
+function spkiAlgorithmOid(publicPem) {
+  log.debug("Entering spkiAlgorithmOid().");
+  var oid = null;
+  try {
+    oid = pkijs.PublicKeyInfo.fromBER(pemToDer(String(publicPem || '')))
+      .algorithm.algorithmId;
+  } catch (e) {
+    log.debug("Caught in spkiAlgorithmOid(): " + e.message);
+    oid = null;
+  }
+  log.debug("Leaving spkiAlgorithmOid(). " + oid);
+  return oid;
+}
+
 // ---------------------------------------------------------------------------
 // A SELF-SIGNED CERTIFICATE FOR A KEY PAIR THAT NEEDS ONE ONLY AS A WRAPPER.
 //
@@ -3221,10 +3513,37 @@ function sigFromAlgorithmIdentifier(algId) {
 // is fixed rather than relative to now: a keystore's dates are not the point
 // of the exercise on either page, and a fixed window makes the output
 // reproducible.
+//
+// `profile` IS REQUIRED, and names what the KEY is for — one of PROFILES. It
+// defaulted to 'tls-server' until 2026-12-11, so every page's signing key and
+// every encryption key went out asserting serverAuth and an RSA key-transport
+// KeyUsage whatever it was used for: a JWS signer that claimed to be a web
+// server, an encryption key that claimed to sign. A wrapper certificate is
+// still the certificate a keystore import, an IdP's metadata or `openssl x509
+// -text` shows, so its extensions are the ones the profile table gives for
+// the job, read through the key's family exactly as the PKI page reads them.
+// There is no default because a default is how that happened.
+//
+// `subject` is a DN string or [{name, value}] — the array form for a CN that
+// is a URL (a SAML entityID), which a DN string would split at its first `=`.
+//
+// The KeyUsage is read through the family of the key ACTUALLY BEING
+// CERTIFIED — its SubjectPublicKeyInfo algorithm — not through `desc`, which
+// several callers pass only to pick the signature algorithm and some pass not
+// at all. So 'sign-encrypt' over an EC key asserts keyAgreement rather than
+// keyEncipherment (RFC 5480 section 3), and over an ML-DSA key asserts
+// digitalSignature alone (RFC 9881 section 5), with no caller having to know.
 async function selfSignedCertPem(options) {
   log.debug("Entering selfSignedCertPem().");
   var opts = options || {};
+  if (!opts.profile || !PROFILES[opts.profile]) {
+    log.debug("Leaving selfSignedCertPem(). No profile.");
+    throw new Error('selfSignedCertPem() needs a certificate profile — one ' +
+        'of ' + PROFILE_ORDER.join(', ') + ' — naming what the key is for. ' +
+        'Got: ' + opts.profile);
+  }
   var issued = await issueCertificate({
+    profile: opts.profile,
     subject: opts.subject || 'CN=generated key',
     subjectPublicKey: opts.publicPem,
     issuerPrivateKey: opts.privatePem,
@@ -3233,7 +3552,8 @@ async function selfSignedCertPem(options) {
     serial: opts.serial || '01',
     notBefore: new Date(Date.UTC(2020, 0, 1)),
     notAfter: new Date(Date.UTC(2035, 0, 1)),
-    extensions: defaultExtensions(opts.profile || 'tls-server', opts.desc)
+    extensions: defaultExtensions(opts.profile,
+        spkiAlgorithmOid(opts.publicPem) || opts.desc)
   });
   log.debug("Leaving selfSignedCertPem().");
   return issued.pem;
@@ -3278,6 +3598,7 @@ module.exports = {
   issueCertificate: issueCertificate,
   certificationRequest: certificationRequest,
   describeCertificate: describeCertificate,
+  certificateFields: certificateFields,
   keyUsageOf: keyUsageOf,
   KEY_USAGE_FAMILIES: KEY_USAGE_FAMILIES,
   keyUsageFamily: keyUsageFamily,

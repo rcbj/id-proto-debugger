@@ -313,11 +313,13 @@ const KEYS = {};
 
 function makeKeys() {
   log.debug("Entering makeKeys().");
-  const xd = xmldsig();
-  KEYS.signer = xd.generateKeyPair(2048, "page signer");
-  KEYS.recipient = xd.generateKeyPair(2048, "page recipient");
-  KEYS.other = xd.generateKeyPair(2048, "page other");
-  KEYS.sts = xd.generateKeyPair(2048, "page sts");
+  // common/xmldsig.js mints no certificates since #657; the tests' forge
+  // fixture does.
+  const xmlKeys = require("./xml_test_keypair");
+  KEYS.signer = xmlKeys.generateKeyPair(2048, "page signer");
+  KEYS.recipient = xmlKeys.generateKeyPair(2048, "page recipient");
+  KEYS.other = xmlKeys.generateKeyPair(2048, "page other");
+  KEYS.sts = xmlKeys.generateKeyPair(2048, "page sts");
   log.debug("Leaving makeKeys().");
 }
 

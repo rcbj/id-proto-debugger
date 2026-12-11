@@ -27,6 +27,7 @@
 var appconfig = require(process.env.CONFIG_FILE);
 var bunyan = require("bunyan");
 var xd = require("./xmldsig");
+var x509 = require("./x509");
 // The post-quantum SignatureMethods and the bridge to their engines.
 // See docs/v0.9.5/xmldsig-pqc.md.
 var xdPqc = require("./xmldsig_pqc");
@@ -37,6 +38,8 @@ var hbs = require("./hbs");
 var urlSafety = require("./url_safety");
 var history = require('./wsfed_history');
 var wm = require("./wsfed_msg");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'wsfed_request',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -463,11 +466,21 @@ function generateKeys() {
   }
   var bits = parseInt(val('wsfed_key_bits'), 10) || 2048;
   setStatus('wsfed_call_status', 'Generating ' + bits + '-bit RSA key pair…');
-  setTimeout(function () {
+  setTimeout(async function () {
     try {
-      var kp = xd.generateKeyPair(bits, 'ws-federation-debugger-rp');
+      var kp = xd.generateRsaKeyPair(bits);
+      // THE RP'S KEY SIGNS AND IS ENCRYPTED TO: it signs the sign-in request
+      // when signing is on, and the response page decrypts an encrypted
+      // token with it. So x509.js's 'sign-encrypt' profile.
+      var certPem = await x509.selfSignedCertPem({
+        subject: 'CN=ws-federation-debugger-rp',
+        publicPem: kp.publicKeyPem,
+        privatePem: kp.privateKeyPem,
+        desc: { kind: 'rsa', hash: 'SHA-256' },
+        profile: 'sign-encrypt'
+      });
       setVal('wsfed_rp_private_key', kp.privateKeyPem);
-      setVal('wsfed_rp_cert', kp.certPem);
+      setVal('wsfed_rp_cert', certPem);
       saveState();
       // Rebuild: with signing on, the request was built unsigned until this
       // moment, and leaving the old one on screen would show a request that is
@@ -887,12 +900,7 @@ function viewCertificate(fieldId) {
     log.debug("Leaving viewCertificate().");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view', pem);
-  } catch (e) {
-    /* ignore */
-  }
-  window.open('/saml_cert.html?from=wsfed_request.html', '_blank');
+  certViewer.show(pem);
   log.debug("Leaving viewCertificate().");
   return false;
 }

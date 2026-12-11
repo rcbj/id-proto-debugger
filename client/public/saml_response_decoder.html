@@ -109,7 +109,7 @@ function samlSetAllPanes(expand) {
     <div class="saml-field">
       <label class="saml-has-copy" for="srd_signer_cert">Signer Certificate <button type="button" class="saml-copy" onclick="return saml_response_decoder.copyField('srd_signer_cert');">Copy</button></label>
       <textarea rows="3" id="srd_signer_cert" name="srd_signer_cert" placeholder="-----BEGIN CERTIFICATE----- … (PEM or bare base64 DER). Required for a Redirect signature; optional for an enveloped one, where it overrides the certificate in KeyInfo."></textarea>
-      <a id="srd_cert_link" href="/saml_cert.html?from=saml_response_decoder.html" onclick="return saml_response_decoder.viewSignerCert();" title="Show the full details of the signing certificate.">View certificate details &rarr;</a>
+      <a id="srd_cert_link" href="#" role="button" onclick="return saml_response_decoder.viewSignerCert();" title="Show the full details of the signing certificate.">View certificate details &rarr;</a>
     </div>
     <div class="saml-row">
       <input type="button" class="saml-btn" value="Validate Signatures" onclick="return saml_response_decoder.validateSignatures();" title="Verify every signature on the decoded response and report each separately." />

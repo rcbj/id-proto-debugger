@@ -75,6 +75,8 @@ var x509 = require("./x509");
 var store = require("./pki_store");
 var history = require("./pki_history");
 
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'pki', level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
 
@@ -536,8 +538,8 @@ function fileBaseName(entry) {
       'idptools-key-pair';
 }
 
-// Show the selected object's certificate on the shared certificate-details
-// page, which is the tool that already exists for it.
+// Show the selected object's certificate in the certificate dialog
+// (cert_viewer.js) over this page.
 function viewCertificate() {
   log.debug("Entering viewCertificate().");
   var selected = selectedObject();
@@ -546,10 +548,7 @@ function viewCertificate() {
     log.debug("Leaving viewCertificate(). Nothing selected.");
     return false;
   }
-  if (window.localStorage) {
-    localStorage.setItem('saml_cert_view', selected.certificatePem);
-  }
-  window.open('/saml_cert.html?from=pki.html', '_blank');
+  certViewer.show(selected.certificatePem);
   log.debug("Leaving viewCertificate().");
   return false;
 }
