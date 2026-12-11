@@ -27,3 +27,125 @@
 /* A disabled radio (static build: backend routing unavailable) is grayed out. */
 .wst-radio-group input[type="radio"]:disabled + span,
 .wst-radio-group label:has(input:disabled) { color: #999; cursor: not-allowed; }
+
+/* ---------------------------------------------------------------------------
+   The message-protection maps: preset boxes on one row above each map, and a
+   monospace map. */
+.wst-presets > span.wst-preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 14px;
+  font-size: 0.82em;
+}
+.wst-presets > span.wst-preset input[type="checkbox"] { margin: 0; }
+textarea.wst-map,
+#wst_xpath_sample,
+#wst_xpath_expression {
+  font-family: monospace;
+  font-size: 0.8em;
+}
+
+/* The XPath builder dialog. A fixed panel sized to the viewport: at
+   1280x800 the whole dialog is on screen and the TREE scrolls inside it,
+   never the page. Hidden until opened (class wst-xpath-open). */
+.wst-xpath-dialog {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.45);
+}
+.wst-xpath-dialog.wst-xpath-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wst-xpath-panel {
+  background: #fff;
+  width: min(1180px, 94vw);
+  height: min(720px, 90vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.wst-xpath-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+  border-bottom: 1px solid #ddd;
+  font-weight: bold;
+}
+.wst-xpath-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 14px;
+  padding: 10px 14px;
+}
+.wst-xpath-left,
+.wst-xpath-right {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wst-xpath-left { flex: 3 1 0; }
+.wst-xpath-right { flex: 2 1 0; overflow: auto; }
+.wst-xpath-buttons { flex-wrap: wrap; gap: 6px; }
+.wst-xpath-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid #ddd;
+  padding: 4px 6px;
+  font-family: monospace;
+  font-size: 0.8em;
+}
+.wst-xpath-tree ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 16px;
+}
+.wst-xpath-tree > ul { padding-left: 0; }
+.wst-xpath-node {
+  border: none;
+  background: none;
+  padding: 1px 4px;
+  cursor: pointer;
+  font: inherit;
+  color: #1a4f8b;
+}
+.wst-xpath-node:hover { text-decoration: underline; }
+.wst-xpath-node.wst-xpath-picked { background: #ffe9a8; }
+.wst-xpath-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.8em;
+  word-break: break-all;
+}
+
+/* The "XPath builder…" button beside each map's label: one of the
+   label's copy buttons (saml-copy), kept on the label's line. */
+.wst-xpath-open-btn {
+  margin-left: 0.5em;
+  white-space: nowrap;
+}
+
+/* The builder's element tree lists: named so the page's own stylesheet
+   defines every wst- class it draws (tests/navigation.js); the indent is
+   .wst-xpath-tree ul's, above. */
+.wst-xpath-tree-list {
+  list-style: none;
+}
+
+/* The response page's Protection Checks table (saml-table supplies the
+   borders): the expression column wraps rather than widening the page. */
+.wst-protection-table {
+  width: 100%;
+  table-layout: auto;
+  word-break: break-word;
+}

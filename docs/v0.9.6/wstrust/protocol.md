@@ -56,8 +56,10 @@ with no credential is anonymous, and a service is free to refuse it.
 ## Signing and encryption
 
 **Digitally sign the request** is off by default. When it is on, the
-page signs the SOAP body with a WS-Security signature. **Also sign the
-Timestamp** adds the timestamp to the signed references. The
+page signs what the signing map selects with a WS-Security signature:
+by default the SOAP body and the Timestamp, the **Body** and
+**Timestamp** boxes. Any element of the request can be added, by
+expression or with the XPath builder ([reference.md](reference.md#the-message-protection-maps)). The
 certificate is a `BinarySecurityToken` in the security header, and
 `KeyInfo` holds a `SecurityTokenReference` to it.
 
@@ -66,8 +68,10 @@ the certificate has to be one the service knows. A key the page
 generates and has never shown the service is refused. See
 [setup-iya-sts.md](setup-iya-sts.md).
 
-**Encrypt the request body** is off. Encryption runs in the browser,
-after the signature, and replaces the RST with `xenc:EncryptedData`.
+**Encrypt the request** is off. Encryption runs in the browser,
+after the signature, and encrypts what the encryption map selects: by
+default the Body's content, which replaces the RST with
+`xenc:EncryptedData`.
 The recipient is **Encryption Certificate**. On iya-sts that is the
 application's own WS-Trust decryption certificate when the application
 has one, and otherwise the first `KeyDescriptor use="encryption"` in

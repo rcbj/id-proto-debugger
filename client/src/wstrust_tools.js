@@ -36,6 +36,10 @@ var provider = require("./crypto_provider");
 var history = require("./wstrust_history");
 // The certificate dialog every "View certificate" link here opens.
 var certViewer = require("./cert_viewer");
+// The message-protection XPath maps (ported from the iya-sts console) and
+// the builder dialog over them.
+var wp = require("./wstrust_protection");
+var xpathBuilder = require("./wstrust_xpath_builder");
 var log = bunyan.createLogger({ name: 'wstrust_tools',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -280,6 +284,8 @@ function onCredModeChange() {
 }
 function onSignChange() {
   log.debug("Entering onSignChange().");
+  // Set by hand (or at load): the map no longer gives it back.
+  wp.switchDecided('wst_sign_request_elements');
   show('wst_signing_section', checked('wst_sign_request'));
   saveState();
   autoBuildRequest();
@@ -288,6 +294,7 @@ function onSignChange() {
 }
 function onEncryptChange() {
   log.debug("Entering onEncryptChange().");
+  wp.switchDecided('wst_encrypt_request_elements');
   show('wst_encryption_section', checked('wst_encrypt_request'));
   saveState();
   autoBuildRequest();
@@ -778,8 +785,14 @@ function signWsSecurity(soapXml) {
   log.debug("Leaving signWsSecurity().");
   return xd.signWsSecurity(soapXml, Object.assign({
     sigAlg: val('wst_sig_alg') || xd.SIG_ALG_RSA_SHA256,
-    signTimestamp: checked('wst_sign_timestamp'),
-    signHeaders: checked('wst_sign_headers')
+    // THE SIGNING MAP decides every reference: what its expressions select,
+    // the Body first and the Timestamp second where selected, as the fixed
+    // checkboxes produced them.
+    selectTargets: function (doc) {
+      var picked = wp.signTargets(doc, val('wst_sign_request_elements'));
+      buildWarnings = buildWarnings.concat(picked.warnings);
+      return picked.nodes;
+    }
   }, keyOpts));
 }
 
@@ -936,29 +949,35 @@ function importSigningP12() {
   return false;
 }
 
-// Encrypt the SOAP Body content with XML Encryption, after any signature.
-// Replaces the RST inside <soap:Body> with an <xenc:EncryptedData>; iya-sts
-// opens it for an application that accepts encrypted elements
-// (wstrustAcceptEncryptedElements, or a request map naming the Body).
-function encryptSoapBody(soapXml) {
-  log.debug("Entering encryptSoapBody().");
-  var doc = new DOMParser().parseFromString(soapXml, 'application/xml');
-  var body = firstByLocal(doc, 'Body');
-  if (!body) throw new Error('No <soap:Body> to encrypt.');
-  var rst = null, c = body.firstChild;
-  while (c) { if (c.nodeType === 1) { rst = c; break; } c = c.nextSibling; }
-  if (!rst) throw new Error('No RST element in the body to encrypt.');
-  var rstXml = new XMLSerializer().serializeToString(rst);
-  // AN ML-KEM RECIPIENT (RFC 9935 certificate, SPKI or hex) is
-  // encapsulated to whatever the Key Transport menu says — RSA transport
-  // cannot reach it — in iya-sts's wire form (pq_xml_keys.js); any other
-  // recipient takes the menu's method, as before.
-  var encXml = xd.encryptXml(rstXml, encryptionOptions(val('wst_enc_type')));
-  var encNode = doc.importNode(new DOMParser().parseFromString(encXml,
-      'application/xml').documentElement, true);
-  body.replaceChild(encNode, rst);
-  log.debug("Leaving encryptSoapBody().");
-  return new XMLSerializer().serializeToString(doc);
+// ENCRYPT WHAT THE ENCRYPTION MAP SELECTS, after any signature
+// (wstrust_protection.js encryptByMap()): the Body preset is its content,
+// a header block becomes a WS-Security 1.1 <wsse11:EncryptedHeader> holding
+// an Element <xenc:EncryptedData>, and any other element is encrypted as the
+// Encrypted Type menu says. iya-sts opens each for an application whose
+// request map names it (or that accepts encrypted elements).
+//
+// AN ML-KEM RECIPIENT (RFC 9935 certificate, SPKI or hex) is encapsulated to
+// whatever the Key Transport menu says — RSA transport cannot reach it — in
+// iya-sts's wire form (pq_xml_keys.js); any other recipient takes the menu's
+// method, as before.
+function encryptByMap(soapXml) {
+  log.debug("Entering encryptByMap().");
+  var done = wp.encryptByMap(soapXml, val('wst_encrypt_request_elements'),
+    function (fragment, type) {
+      return xd.encryptXml(fragment, encryptionOptions(type));
+    }, {
+      elementType: val('wst_enc_type'),
+      randomHex: function () {
+        var r = new Uint8Array(4);
+        window.crypto.getRandomValues(r);
+        return Array.prototype.map.call(r, function (x) {
+          return ('0' + x.toString(16)).slice(-2);
+        }).join('');
+      }
+    });
+  buildWarnings = buildWarnings.concat(done.warnings);
+  log.debug("Leaving encryptByMap(). " + done.count + " encrypted.");
+  return done.xml;
 }
 
 // The XML Encryption options the menus name, for an EncryptedData of `type`
@@ -985,70 +1004,20 @@ function encryptionOptions(type) {
   };
 }
 
-// Encrypt every SOAP header block but the wsse:Security header, after any
-// signature: each becomes a WS-Security 1.1 <wsse11:EncryptedHeader> holding
-// an Element <xenc:EncryptedData> with its own EncryptedKey, the shape
-// iya-sts opens (ws_encryption.ts) and writes in its own answers. A signed
-// block's wsu:Id is inside the ciphertext; the receiver decrypts the
-// EncryptedHeader back into that block before it checks the signature.
-var WSSE11_NS = 'http://docs.oasis-open.org/wss/oasis-wss-wssecurity-' +
-    'secext-1.1.xsd';
-var WSU_NS = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-' +
-    'wssecurity-utility-1.0.xsd';
-function encryptSoapHeaders(soapXml) {
-  log.debug("Entering encryptSoapHeaders().");
-  var doc = new DOMParser().parseFromString(soapXml, 'application/xml');
-  var header = null, top = doc.documentElement.firstChild;
-  while (top) {
-    if (top.nodeType === 1 && top.localName === 'Header') {
-      header = top;
-      break;
-    }
-    top = top.nextSibling;
-  }
-  if (!header) {
-    log.debug("Leaving encryptSoapHeaders(). No header.");
-    throw new Error('No <soap:Header> to encrypt — add WS-Addressing ' +
-        'headers.');
-  }
-  var blocks = [], c = header.firstChild;
-  while (c) {
-    if (c.nodeType === 1 && c.localName !== 'Security') blocks.push(c);
-    c = c.nextSibling;
-  }
-  if (!blocks.length) {
-    log.debug("Leaving encryptSoapHeaders(). Nothing but Security.");
-    throw new Error('No header block but wsse:Security to encrypt — add ' +
-        'WS-Addressing headers.');
-  }
-  var options = encryptionOptions('http://www.w3.org/2001/04/xmlenc#Element');
-  blocks.forEach(function (block, i) {
-    var encXml = xd.encryptXml(new XMLSerializer().serializeToString(block),
-        options);
-    var encNode = doc.importNode(new DOMParser().parseFromString(encXml,
-        'application/xml').documentElement, true);
-    var holder = doc.createElementNS(WSSE11_NS, 'wsse11:EncryptedHeader');
-    var r = new Uint8Array(4);
-    window.crypto.getRandomValues(r);
-    holder.setAttributeNS(WSU_NS, 'wsu:Id', 'eh-' + (i + 1) + '-' +
-        Array.prototype.map.call(r, function (x) {
-          return ('0' + x.toString(16)).slice(-2);
-        }).join(''));
-    holder.appendChild(encNode);
-    header.replaceChild(holder, block);
-  });
-  log.debug("Leaving encryptSoapHeaders().");
-  return new XMLSerializer().serializeToString(doc);
-}
-
 // Apply the selected signing/encryption to a freshly-built envelope.
+// What the last build said about the maps: an expression that matched
+// nothing, said on the status line rather than dropped silently.
+var buildWarnings = [];
+
 function buildFinalRequest() {
   log.debug("Entering buildFinalRequest().");
+  buildWarnings = [];
   var xml = buildSoapEnvelope();
-  if (checked('wst_sign_request')) xml = signWsSecurity(xml);
+  if (checked('wst_sign_request')) {
+    xml = signWsSecurity(xml);
+  }
   if (checked('wst_encrypt_request')) {
-    xml = encryptSoapBody(xml);
-    if (checked('wst_encrypt_headers')) xml = encryptSoapHeaders(xml);
+    xml = encryptByMap(xml);
   }
   log.debug("Leaving buildFinalRequest().");
   return xml;
@@ -1075,11 +1044,14 @@ function buildRequestUi() {
     var op = val('wst_operation');
     var signing = checked('wst_sign_request');
     var encrypting = checked('wst_encrypt_request');
-    var bits = (signing ? 'signed' +
-        (checked('wst_sign_headers') ? ' with headers' : '') : 'unsigned') +
-        (encrypting ? ' + encrypted body' +
-        (checked('wst_encrypt_headers') ? ' and headers' : '') : '');
-    var msg = 'Built ' + op + ' RequestSecurityToken (' + bits + ').';
+    var bits = (signing ? 'signed by its map (' +
+        wp.parseMap(val('wst_sign_request_elements')).length +
+        ' expression(s))' : 'unsigned') +
+        (encrypting ? ' + encrypted by its map (' +
+        wp.parseMap(val('wst_encrypt_request_elements')).length +
+        ' expression(s))' : '');
+    var msg = 'Built ' + op + ' RequestSecurityToken (' + bits + ').' +
+        (buildWarnings.length ? ' Warning: ' + buildWarnings.join(' ') : '');
     setStatus('wst_call_status', msg);
   } catch (e) {
     log.error('buildRequestUi: ' + e.message);
@@ -1148,7 +1120,10 @@ function stashAndGo(requestXml, responseXml, httpStatus, historyId) {
     // The pending Operations History entry this exchange answers, so the
     // response page resolves exactly the right row.
     historyId: historyId || null,
-    sentAt: new Date().toISOString()
+    sentAt: new Date().toISOString(),
+    // What the response is expected to carry (the response page's
+    // Protection checks).
+    protection: protectionExpectations()
   };
   try {
     if (window.localStorage) {
@@ -1443,13 +1418,272 @@ function setReturnLink() {
   log.debug("Leaving setReturnLink().");
 }
 
+// ---------------------------------------------------------------------------
+// THE MESSAGE-PROTECTION MAPS (wstrust_protection.js). Four textareas — the
+// request's signing and encryption maps, and the response's EXPECTED
+// signing and encryption maps — are the one record of what is signed and
+// encrypted. Every checkbox that used to add an element to a signature or a
+// ciphertext (Body, Timestamp, the SOAP headers, the encrypted signature)
+// is now a preset box READ FROM its map and WRITTEN TO it: ticking writes
+// its expressions, unticking takes them away (giving back what a box
+// replaced), and a map edited by hand re-ticks the boxes. A map put to use
+// turns its switch on (iya-sts's switchFor()).
+// ---------------------------------------------------------------------------
+
+// THE FIXED CHECKBOXES THIS PAGE STORED BEFORE THE MAPS. Read once, at
+// load, into the maps they described, then removed. Still declared in
+// models/storage/wstrust_tools.tsp so an older browser's keys are known.
+var LEGACY_KEYS = [
+  'wstrust_wst_sign_timestamp',
+  'wstrust_wst_sign_headers',
+  'wstrust_wst_encrypt_headers'
+];
+
+// A stored setting this page wrote before the maps, migrated: a map that
+// has never been stored is the Body preset, the Timestamp where the old box
+// was ticked (it was by default), and the Header preset where "Also sign /
+// encrypt the SOAP headers" was. Exported for tests through migrateStored().
+function migrateStored(storage) {
+  log.debug("Entering migrateStored().");
+  var get = function (key) {
+    return storage.getItem(key);
+  };
+  var hadLegacy = LEGACY_KEYS.some(function (key) {
+    return get(key) !== null;
+  });
+  if (!hadLegacy) {
+    log.debug("Leaving migrateStored(). Nothing to migrate.");
+    return false;
+  }
+  var signKey = STORE_PREFIX + 'wst_sign_request_elements';
+  var encKey = STORE_PREFIX + 'wst_encrypt_request_elements';
+  if (get(signKey) === null) {
+    storage.setItem(signKey, wp.formatMap(wp.migratedMap(
+      'wst_sign_request_elements', null,
+      { timestamp: get(LEGACY_KEYS[0]), headers: get(LEGACY_KEYS[1]) })));
+  }
+  if (get(encKey) === null) {
+    storage.setItem(encKey, wp.formatMap(wp.migratedMap(
+      'wst_encrypt_request_elements', null,
+      { headers: get(LEGACY_KEYS[2]) })));
+  }
+  LEGACY_KEYS.forEach(function (key) {
+    storage.removeItem(key);
+  });
+  log.debug("Leaving migrateStored(). Migrated.");
+  return true;
+}
+
+function setChecked(id, on) {
+  log.debug("Entering setChecked().");
+  var e = el(id);
+  if (e) {
+    e.checked = !!on;
+  }
+  log.debug("Leaving setChecked().");
+}
+
+// Tick every preset box of a map as the map says.
+function syncBoxes(map) {
+  log.debug("Entering syncBoxes(). " + map);
+  var boxes = wp.boxesFor(map, val(map));
+  Object.keys(boxes).forEach(function (id) {
+    setChecked(id, boxes[id]);
+  });
+  log.debug("Leaving syncBoxes().");
+}
+
+function syncAllBoxes() {
+  log.debug("Entering syncAllBoxes().");
+  Object.keys(wp.MAPS).forEach(syncBoxes);
+  log.debug("Leaving syncAllBoxes().");
+}
+
+// Show each switch's section, as the switch says.
+var SWITCH_SECTIONS = {
+  wst_sign_request: 'wst_signing_section',
+  wst_encrypt_request: 'wst_encryption_section',
+  wst_expect_sign_response: 'wst_expect_sign_section',
+  wst_expect_encrypt_response: 'wst_expect_encrypt_section'
+};
+
+// Whether each map held anything when it was last read: a hand edit moves
+// its switch only when it fills an empty map or empties a full one.
+var MAP_FILLED = {};
+
+function mapFilled(map) {
+  log.debug("Entering mapFilled().");
+  log.debug("Leaving mapFilled().");
+  return wp.parseMap(val(map)).length > 0;
+}
+
+// A map changed (a box, the builder, the reader's typing): its boxes, the
+// stored state and the request follow, and its switch where `inUse` says
+// (true: put to use; false: given back or emptied; undefined: leave it) —
+// iya-sts's followSwitch(), with the same three callers.
+function mapChanged(map, inUse) {
+  log.debug("Entering mapChanged(). " + map);
+  syncBoxes(map);
+  var row = wp.MAPS[map];
+  if (row && inUse !== undefined) {
+    var on = wp.switchFor(map, !!inUse, checked(row.switchId));
+    setChecked(row.switchId, on);
+    show(SWITCH_SECTIONS[row.switchId], on);
+  }
+  MAP_FILLED[map] = mapFilled(map);
+  renderMapProblems(map);
+  saveState();
+  autoBuildRequest();
+  log.debug("Leaving mapChanged().");
+}
+
+// An expression the subset does not take, said beside its map.
+function renderMapProblems(map) {
+  log.debug("Entering renderMapProblems().");
+  var note = el(map + '_problems');
+  if (note) {
+    var problems = wp.mapProblems(val(map));
+    note.textContent = problems.join(' ');
+    note.classList.toggle('saml-hidden', !problems.length);
+  }
+  log.debug("Leaving renderMapProblems().");
+}
+
+// A preset box ticked or unticked.
+function onPresetChange(boxId) {
+  log.debug("Entering onPresetChange(). " + boxId);
+  var box = wp.BOXES[boxId];
+  if (!box) {
+    log.debug("Leaving onPresetChange(). Not a preset.");
+    return false;
+  }
+  setVal(box.map, wp.formatMap(wp.boxChanged(box.map, box.part,
+                                             checked(boxId), val(box.map))));
+  // A box still ticked is the map in use; none ticked is the map given
+  // back, and its switch with it.
+  var boxes = wp.boxesFor(box.map, val(box.map));
+  mapChanged(box.map, Object.keys(boxes).some(function (id) {
+    return boxes[id];
+  }));
+  log.debug("Leaving onPresetChange().");
+  return false;
+}
+
+// A map typed into by hand.
+function onMapInput(map) {
+  log.debug("Entering onMapInput(). " + map);
+  var had = Object.prototype.hasOwnProperty.call(MAP_FILLED, map)
+    ? MAP_FILLED[map] : true;
+  var has = mapFilled(map);
+  // Typed into from empty turns the switch on; typed empty turns it back.
+  mapChanged(map, has !== had ? has : undefined);
+  log.debug("Leaving onMapInput().");
+  return false;
+}
+
+// A switch set by hand: it is the reader's now (wp.switchDecided()).
+function onSwitchChange(switchId) {
+  log.debug("Entering onSwitchChange(). " + switchId);
+  Object.keys(wp.MAPS).forEach(function (map) {
+    if (wp.MAPS[map].switchId === switchId) {
+      wp.switchDecided(map);
+    }
+  });
+  show(SWITCH_SECTIONS[switchId], checked(switchId));
+  saveState();
+  autoBuildRequest();
+  log.debug("Leaving onSwitchChange().");
+  return false;
+}
+
+function onExpectSignChange() {
+  log.debug("Entering onExpectSignChange().");
+  log.debug("Leaving onExpectSignChange().");
+  return onSwitchChange('wst_expect_sign_response');
+}
+
+function onExpectEncryptChange() {
+  log.debug("Entering onExpectEncryptChange().");
+  log.debug("Leaving onExpectEncryptChange().");
+  return onSwitchChange('wst_expect_encrypt_response');
+}
+
+// What the response is EXPECTED to carry, as the response page checks it:
+// snapshotted with each exchange, so changing these settings later does not
+// rewrite what an earlier exchange was held to.
+function protectionExpectations() {
+  log.debug("Entering protectionExpectations().");
+  var out = {
+    signResponse: checked('wst_expect_sign_response'),
+    signMap: wp.parseMap(val('wst_expect_sign_response_elements')),
+    order: val('wst_expect_protection_order') || 'any',
+    encryptResponse: checked('wst_expect_encrypt_response'),
+    encryptMap: wp.parseMap(val('wst_expect_encrypt_response_elements')),
+    dataAlg: val('wst_expect_enc_data_alg') || 'any',
+    keyAlg: val('wst_expect_enc_key_alg') || 'any',
+    acceptUnnamed: checked('wst_expect_accept_unnamed_encrypted'),
+    recipientCert: val('wst_expect_enc_cert'),
+    recipientXPath: val('wst_expect_recipient_xpath'),
+    signerCert: val('wst_sp_cert')
+  };
+  log.debug("Leaving protectionExpectations().");
+  return out;
+}
+
+// The builder's "add to field": the list merged into the field, the field's
+// boxes and switch following.
+function applyBuilderList(field, list) {
+  log.debug("Entering applyBuilderList(). " + field);
+  var done = wp.merged(field, val(field), list);
+  if (!done) {
+    log.debug("Leaving applyBuilderList(). Recipient needs one.");
+    return { ok: false, text: 'The recipient expression takes exactly one ' +
+             'expression; the list holds ' + list.length + '.' };
+  }
+  setVal(field, wp.formatMap(done.values));
+  if (wp.MAPS[field]) {
+    mapChanged(field, done.values.length > 0);
+  } else {
+    saveState();
+    autoBuildRequest();
+  }
+  log.debug("Leaving applyBuilderList().");
+  return { ok: true, text: field === wp.RECIPIENT_FIELD
+    ? 'The recipient expression is set.'
+    : done.added + ' expression(s) added (' +
+      (list.length - done.added) + ' already there).' };
+}
+
+// The last response the response page stashed, for the builder.
+function lastResponseXml() {
+  log.debug("Entering lastResponseXml().");
+  try {
+    var raw = window.localStorage && localStorage.getItem(EXCHANGE_KEY);
+    var ex = raw ? JSON.parse(raw) : null;
+    log.debug("Leaving lastResponseXml().");
+    return ex && ex.responseXml ? String(ex.responseXml) : '';
+  } catch (e) {
+    log.debug("Caught in lastResponseXml(): " + e.message);
+    log.debug("Leaving lastResponseXml(). Unreadable.");
+    return '';
+  }
+}
+
 window.onload = function () {
   // The sixteen post-quantum SignatureMethods, from the registry. See
   // client/src/xmldsig_pqc.js and docs/v0.9.6/xmldsig-pqc.md.
   xdPqc.appendSignatureOptions(document.getElementById('wst_sig_alg'),
       xd.SIG_METHODS, xd.PQ_SIG_URIS);
   log.debug('Entering onload().');
+  if (window.localStorage) {
+    migrateStored(localStorage);
+  }
   restoreState();
+  syncAllBoxes();
+  Object.keys(wp.MAPS).forEach(function (map) {
+    MAP_FILLED[map] = mapFilled(map);
+    renderMapProblems(map);
+  });
   setReturnLink();
   renderOperationHistory();
   // Reflect the restored preference: if saving was turned off in an earlier
@@ -1473,6 +1707,8 @@ window.onload = function () {
   onCredModeChange();
   onSignChange();
   onEncryptChange();
+  show('wst_expect_sign_section', checked('wst_expect_sign_response'));
+  show('wst_expect_encrypt_section', checked('wst_expect_encrypt_response'));
   onWsaChange();
   onOnBehalfOfChange();
   onActAsChange();
@@ -1487,11 +1723,24 @@ window.onload = function () {
     els[i].addEventListener('change', autoBuildRequest);
   }
 
+  xpathBuilder.install({
+    requestXml: function () {
+      return val('wst_generated_request');
+    },
+    lastResponseXml: lastResponseXml,
+    apply: applyBuilderList
+  });
+
   autoBuildRequest();
   log.debug("Leaving onload().");
 };
 
 module.exports = {
+  onPresetChange,
+  onMapInput,
+  onSwitchChange,
+  onExpectSignChange,
+  onExpectEncryptChange,
   onVersionChange,
   onOperationChange,
   onCredModeChange,

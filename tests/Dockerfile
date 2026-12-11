@@ -1013,6 +1013,14 @@ COPY tests/wstrust_response_security.js ./
 # flat for the PKI jobs, and the `openssl` binary above writes the classical
 # fixtures.
 COPY tests/wstrust_key_formats.js ./
+# The WS-Trust message-protection XPath maps: the module half (signing,
+# encryption, response checks, the builder's model, iya-sts interop) and the
+# page half (the real pages in jsdom). Both read client/src, common/ and the
+# pages from /usr/src/source-tree, so wstrust_protection.js needs no flat
+# copy; the iya-sts vectors are data beside the test, recorded from iya-sts's
+# own TypeScript because that tree is not in this image.
+COPY tests/wstrust_xpath_maps.js tests/wstrust_xpath_iya_vectors.json \
+     tests/wstrust_xpath_page.js ./
 # FrodoKEM against the reference implementation's own Known Answer Tests. The
 # SUBJECT needs no flat copy — client/src/frodokem.js is in the tree `COPY
 # client/src` stages — but the VECTORS are data beside the test and their
@@ -1243,6 +1251,10 @@ COPY common /usr/src/source-tree/common
 # rfc9068_engine.js and rp_metadata_choices_engine.js also read the pages
 # their modules are wired into, so the HTML is staged beside client/src.
 COPY client/public/*.html /usr/src/source-tree/client/public/
+# wstrust_xpath_page.js reads the builder dialog's rules (it must fit a
+# 1280x800 window, and jsdom lays nothing out).
+COPY client/public/css/wstrust_tools.css \
+     /usr/src/source-tree/client/public/css/wstrust_tools.css
 # The abstract data model's sources and the api's configurations, for
 # data_model.js: it compiles models/ (its node_modules are installed in the
 # final stage, beside the test modules) and holds api/env/*.js to ApiConfig.

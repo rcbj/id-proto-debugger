@@ -5605,6 +5605,28 @@ function buildJobs() {
     script: "wstrust_key_formats.js",
     env: {},
   });
+  // THE WS-TRUST MESSAGE-PROTECTION XPATH MAPS, ported from iya-sts's
+  // console. In node: the presets, the expression subset, signing and
+  // encryption by map (verified with xml-crypto, decrypted for every cipher
+  // and key transport, RSA, ECDH-ES and ML-KEM), the response checks, the
+  // builder's model, iya-sts's own semantics (recorded vectors, and its
+  // TypeScript when a tree is beside this one) and the defaults held to
+  // develop's output. Then the real pages in jsdom: every control and its
+  // map, the migration, save and reload, the builder dialog, the response
+  // page's Protection Checks, and the page against develop's (from git,
+  // where there is git).
+  jobs.push({
+    name: "WS-Trust XPath maps: presets, expressions, signing and " +
+          "encryption by map, response checks, iya-sts interop, defaults",
+    script: "wstrust_xpath_maps.js",
+    env: {},
+  });
+  jobs.push({
+    name: "WS-Trust XPath maps on the pages: controls, migration, save " +
+          "and reload, builder dialog, Protection Checks, develop's page",
+    script: "wstrust_xpath_page.js",
+    env: {},
+  });
 
   // FRODOKEM AND eFRODOKEM AGAINST THE PUBLISHED VECTORS. A pure-Node test of
   // client/src/frodokem.js, which is the only cryptographic primitive in this
