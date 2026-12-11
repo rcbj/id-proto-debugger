@@ -648,10 +648,33 @@ generateSpKeyPair()
 
   local dir
   dir=$(mktemp -d)
+  # THE EXTENSIONS ARE client/src/x509.js's 'sign-encrypt' PROFILE, written
+  # out for openssl. This key signs the AuthnRequest and decrypts the
+  # EncryptedAssertion, exactly as the SAML request page's generated SP key
+  # does, and that page issues its certificate under that profile (an RSA
+  # key: digitalSignature + keyEncipherment, not a CA, both key identifiers).
+  # It cannot call x509.js: this runs inside the tests container as well as
+  # on a host, and neither is guaranteed the client's node_modules. Without
+  # the -config, `openssl req -x509` takes its v3_ca section and issues a
+  # CERTIFICATE AUTHORITY (basicConstraints CA:TRUE, no KeyUsage) — which is
+  # what this was until 2026-12-11. Change one, change the other.
+  cat > "${dir}/sp-cert.cnf" <<'SPCNF'
+[req]
+distinguished_name = sp_dn
+x509_extensions = sign_encrypt
+prompt = no
+[sp_dn]
+CN = OAuth2 OIDC Debugger Test SP
+[sign_encrypt]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+SPCNF
   # Two days is plenty for a test run and keeps a stray copy short-lived.
   openssl req -x509 -newkey rsa:2048 -sha256 -days 2 -nodes \
-    -keyout "${dir}/sp-key.pem" -out "${dir}/sp-cert.pem" \
-    -subj "/CN=OAuth2 OIDC Debugger Test SP" >/dev/null 2>&1
+    -config "${dir}/sp-cert.cnf" \
+    -keyout "${dir}/sp-key.pem" -out "${dir}/sp-cert.pem" >/dev/null 2>&1
   check_return_code $?
   # PKCS#1 ("BEGIN RSA PRIVATE KEY"), which is what the debugger's key fields
   # have always been given. node-forge reads either form, so this is only for

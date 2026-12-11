@@ -83,15 +83,22 @@ attributes beside **Original**, **Encrypted**, **XML**, and **Details**.
 
 ## Certificate details
 
-`/saml_cert.html` parses one X.509 certificate.
+`/saml_cert.html` parses one X.509 certificate you paste. It has two tabs.
 
-| Field or button | What it does |
+| Tab, field or button | What it does |
 |---|---|
-| **Certificate** | PEM or bare base64 DER. |
-| **Parse** | Fills **Details**: subject, issuer, serial, validity, public key, extensions, and fingerprints. |
-| **Status** | The parse result, or why the text was not a certificate. |
+| **PEM** tab — **Certificate** | PEM or bare base64 DER. A bundle is fine; the first certificate is shown. |
+| **PEM** tab — **Parse** | Reads it and switches to **Fields**. |
+| **PEM** tab — **Status** | The parse result, or why the text was not a certificate. |
+| **Fields** tab | Every field of RFC 5280 section 4.1, in order: version, serial (hex and decimal), both signature AlgorithmIdentifiers with their parameters, issuer and subject by attribute, validity and its time encoding, the public key, the unique identifiers, every extension (decoded, and its raw value), the signature, and the fingerprints. |
 
-The SAML, WS-Trust, and JWT Tools pages link here as **View certificate
-details**. They put the PEM in `localStorage` under `saml_cert_view` so this
-page can show it. That is the certificate, which is public. The private key
-stays on the page that generated it.
+The certificate appears once, in the PEM tab. The page used to repeat it as a
+second, read-only PEM under the table.
+
+**View certificate details** links on the SAML, WS-Trust, WS-Federation, JWT
+Tools, Digital Signature and PKI pages do not come here any more. Since
+2026-12-11 they open the same two tabs in a **dialog over the page they are
+on** (`client/src/cert_viewer.js`), and nothing is written to storage to do
+it. The `saml_cert_view` key that carried the certificate to this page in a
+new tab is gone. This page is reached from the Tools panes, for a certificate
+you paste.

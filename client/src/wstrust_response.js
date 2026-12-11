@@ -24,6 +24,8 @@ var wv = require("./wss_verify");
 var keyImport = require("./key_import");
 var pqKeys = require("./pq_xml_keys");
 var xdPqc = require("./xmldsig_pqc");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'wstrust_response',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -31,8 +33,8 @@ log.info("Log initialized. logLevel=" + log.level());
 var EXCHANGE_KEY = "wstrust_last_exchange";
 
 // Signer certificate (bare base64 DER) extracted from the issued token's
-// <ds:Signature>; handed to the certificate-details page via localStorage when
-// "View certificate details" is clicked.
+// <ds:Signature>; shown in the certificate dialog when "View certificate
+// details" is clicked.
 var tokenSignerCertB64 = '';
 
 // The issued token as originally serialized (NOT the pretty-printed textarea
@@ -286,7 +288,7 @@ function buildTokenDetails(tokenEl) {
     }
     var certCell;
     if (tokenSignerCertB64) {
-      certCell = '<a href="/saml_cert.html?from=wstrust_response.html" ' +
+      certCell = '<a href="#" role="button" ' +
           'onclick="return wstrust_response.viewSignerCert();">View ' +
           'certificate details &rarr;</a>' +
         '<div style="word-break:break-all; font-size:0.85em; ' +
@@ -492,22 +494,15 @@ function copyField(id) {
   return false;
 }
 
-// Open the certificate-details page for the issued token's signer certificate.
-// The cert (bare base64 DER) is handed over via localStorage ('saml_cert_view')
-// and shown in a new tab — same mechanism the SAML pages use.
+// Show the issued token's signer certificate (bare base64 DER) in the
+// certificate dialog (cert_viewer.js) over this page, as the SAML pages do.
 function viewSignerCert() {
   log.debug("Entering viewSignerCert().");
   if (!tokenSignerCertB64) {
     log.debug("Leaving viewSignerCert().");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view',
-        tokenSignerCertB64);
-  } catch (e) {
-    // No storage available in this context.
-  }
-  window.open('/saml_cert.html?from=wstrust_response.html', '_blank');
+  certViewer.show(tokenSignerCertB64);
   log.debug("Leaving viewSignerCert().");
   return false;
 }
@@ -1049,15 +1044,14 @@ function verifyMessage() {
   return false;
 }
 
-// Open the certificate-details page for the message signer's certificate.
+// Show the message signer's certificate in the certificate dialog.
 function viewMessageSignerCert() {
   log.debug("Entering viewMessageSignerCert().");
   if (!msgSignerB64) {
     log.debug("Leaving viewMessageSignerCert(). None.");
     return false;
   }
-  storageSet('saml_cert_view', msgSignerB64);
-  window.open('/saml_cert.html?from=wstrust_response.html', '_blank');
+  certViewer.show(msgSignerB64);
   log.debug("Leaving viewMessageSignerCert().");
   return false;
 }

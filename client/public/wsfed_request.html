@@ -103,7 +103,7 @@ function wsfedSetAllPanes(expand) {
         <textarea class="stored" rows="5" id="wsfed_signer_cert" name="wsfed_signer_cert" placeholder="populated from metadata, or paste the IdP signing cert"></textarea>
       </div>
       <div class="saml-row">
-        <a href="/saml_cert.html?from=wsfed_request.html" onclick="return wsfed_request.viewCertificate('wsfed_signer_cert');" title="Show full details of the IdP signing certificate.">View certificate details &rarr;</a>
+        <a href="#" role="button" onclick="return wsfed_request.viewCertificate('wsfed_signer_cert');" title="Show full details of the IdP signing certificate.">View certificate details &rarr;</a>
       </div>
       <input class="saml-status" type="text" id="wsfed_config_status" name="wsfed_config_status" readonly />
     </div>
@@ -214,7 +214,7 @@ function wsfedSetAllPanes(expand) {
         </div>
         <div class="saml-note" id="wsfed_keypair_storage_note"></div>
         <div class="saml-row">
-          <a href="/saml_cert.html?from=wsfed_request.html" onclick="return wsfed_request.viewCertificate('wsfed_rp_cert');" title="Show full details of the RP certificate.">View certificate details &rarr;</a>
+          <a href="#" role="button" onclick="return wsfed_request.viewCertificate('wsfed_rp_cert');" title="Show full details of the RP certificate.">View certificate details &rarr;</a>
         </div>
       </div>
 

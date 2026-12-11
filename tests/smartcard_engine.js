@@ -593,7 +593,8 @@ async function pivCertificates() {
   var pem = await x509.selfSignedCertPem({
     subject: "CN=piv-test",
     publicPem: pair.publicKey,
-    privatePem: pair.privateKey
+    privatePem: pair.privateKey,
+    profile: "digital-signature"
   });
   var der = Buffer.from(bytes.pemToDer(pem));
   var inner = Buffer.concat([
