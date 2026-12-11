@@ -67,6 +67,7 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 |---|---|---|---|---|
 | Digitally sign the request | `wst_sign_request` | A WS-Security signature over the SOAP body. | Off | Yes |
 | Also sign the Timestamp | `wst_sign_timestamp` | Adds the timestamp to the signed references. | On, once signing is open | Yes |
+| Also sign the SOAP headers (WS-Addressing) | `wst_sign_headers` | Adds every SOAP header block but `wsse:Security` to the signed references, each by a `wsu:Id` given to it. On iya-sts, what an application whose `wstrustSignRequest` map names the Header requires. | Off | Yes |
 | Signature Algorithm | `wst_sig_alg` | RSA-SHA256, RSA-SHA1, RSA-SHA384, RSA-SHA512. On load, the same draft post-quantum group as the SAML page is appended. | RSA-SHA256 | Yes |
 | Key Size | `wst_key_bits` | RSA modulus for **Generate Keys**. | 2048. Also 3072 and 4096. | Yes |
 | Generate Keys | | RSA pair and a self-signed certificate. With a post-quantum **Signature Algorithm**, a PKCS#8 key and a self-signed ML-DSA or SLH-DSA certificate (RFC 9881, RFC 9909); HSS/LMS stays hex. | | |
@@ -82,6 +83,7 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 | Encryption Certificate | `wst_enc_cert` | Certificate the session key is wrapped to, PEM or bare base64 DER. An ML-KEM key (RFC 9935 certificate, `PUBLIC KEY` PEM, or hex) is encapsulated to with HKDF instead, whatever **Key Transport Algorithm** says. On iya-sts, the application's WS-Trust decryption certificate, or the realm `KeyDescriptor use="encryption"` when the application has none. | Empty | Yes. Not covered by the save-keypair checkbox. |
 | Load certificate file | `wst_enc_cert_file` | A `.pem`, `.crt` or `.cer` file, PEM or DER, into **Encryption Certificate**. | | Not stored |
 | Encrypted Type | `wst_enc_type` | Element (the whole RST) or Content. | Element | Yes |
+| Also encrypt the SOAP headers (WS-Addressing) | `wst_encrypt_headers` | Every SOAP header block but `wsse:Security`, after the signature, each as a WS-Security 1.1 `wsse11:EncryptedHeader` holding an Element `EncryptedData` with its own `EncryptedKey`, to **Encryption Certificate**. On iya-sts, what an application whose `wstrustEncryptRequest` map names the Header requires. | Off | Yes |
 | Canonicalization | `wst_enc_c14n` | | None (serialize as-is). Also exclusive and inclusive C14N 1.0. | Yes |
 | Data Encryption Algorithm | `wst_enc_data_alg` | AES-GCM and AES-CBC at 256, 192 and 128, and Triple DES CBC. | AES-256-GCM | Yes |
 | Key Transport Algorithm | `wst_enc_key_alg` | RSA-OAEP (XML Encryption 1.1), RSA-OAEP-MGF1P, RSA-1_5. | RSA-OAEP (xmlenc11) | Yes |
@@ -139,9 +141,12 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 
 ## Operations history
 
-Every call is listed, newest first: time, version, operation, username,
+Every call is listed, newest first: time, version, operation, user,
 and a result of Failure, Sent, or Success. A response whose SOAP body
 the STS encrypted is a Success: the token or status is inside the
 encryption, and **Decrypt** shows it. **Clear History** drops the
-log. The log is `wstrust_operation_history` in `localStorage`. It holds
+log. The user is the UsernameToken's username, or, with Credential None
+and a signed request, the signing certificate's subject (`CN=alice`, or
+the whole DN when it has no CN), which is who the STS takes the request
+to be from. The log is `wstrust_operation_history` in `localStorage`. It holds
 no password and no private key.
