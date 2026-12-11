@@ -1072,7 +1072,17 @@ function resolveHistory(doc, meta, parseError) {
       // Issue/Renew must carry a token; Validate/Cancel answer with a status.
       var token = tags(doc, 'RequestedSecurityToken')[0];
       var statusEl = tags(doc, 'Status')[0];
+      // A body encrypted at the message level (WS-SecurityPolicy, the
+      // STS encrypting its response to the requestor) hides the RSTR,
+      // and so its token or status, until Decrypt opens it. That is an
+      // answer, not a failure: it was logged "no RequestedSecurityToken
+      // and no Status" for a response that decrypted to a token.
+      var body = tags(doc, 'Body')[0];
+      var encryptedBody = !token && !statusEl && body &&
+          tags(body, 'EncryptedData').length > 0;
       if (token) detail = 'HTTP ' + status + ' — token issued';
+      else if (encryptedBody) detail = 'HTTP ' + status +
+               ' — encrypted response (Decrypt shows the token or status)';
       else if (statusEl) detail = 'HTTP ' + status + ' — ' +
                (firstText(statusEl, 'Code') ||
                'status returned').split('/').pop();

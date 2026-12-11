@@ -169,6 +169,29 @@ function signatureTests() {
     check("tampered Body (" + short + ") is REJECTED", rt.ok === false,
           "unexpectedly verified");
   }
+  // signHeaders: every header block but wsse:Security is a reference too,
+  // by a wsu:Id given to it (an STS whose signing map names the Header).
+  const withHeaders = xd.signWsSecurity(buildSoap(), {
+    privateKeyPem: kp.privateKeyPem, certPem: kp.certPem,
+    sigAlg: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+        signTimestamp: true, signHeaders: true,
+  });
+  const actionId = /<wsa:Action[^>]*wsu:Id="([^"]+)"/.exec(withHeaders);
+  check("signHeaders gives wsa:Action a wsu:Id", !!actionId,
+        withHeaders.slice(0, 400));
+  check("and SignedInfo references it",
+        !!(actionId && withHeaders.indexOf('URI="#' + actionId[1] + '"') > 0),
+        "no reference to the Action");
+  check("but never the wsse:Security header itself",
+        !/<wsse:Security[^>]*wsu:Id=/.test(withHeaders), "Security got an Id");
+  const rh = verifyWithXmlCrypto(withHeaders, kp.certPem);
+  check("sign Body+Timestamp+headers (rsa-sha256) verifies", rh.ok,
+        rh.detail);
+  const headerTampered = withHeaders.replace("RST/Issue", "RST/Cancel");
+  const rht = verifyWithXmlCrypto(headerTampered, kp.certPem);
+  check("tampered wsa:Action is REJECTED", rht.ok === false,
+        "unexpectedly verified");
+
   // Body-only (no timestamp) also verifies.
   const bodyOnly = xd.signWsSecurity(buildSoap(), {
     privateKeyPem: kp.privateKeyPem, certPem: kp.certPem,

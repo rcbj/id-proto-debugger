@@ -4335,6 +4335,12 @@
       "area": "local"
     },
     {
+      "key": "wstrust_wst_encrypt_headers",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
       "key": "wstrust_wst_encrypt_request",
       "class": "ordinary",
       "group": "client/src/wstrust_tools.js",
@@ -4396,6 +4402,12 @@
     },
     {
       "key": "wstrust_wst_sig_alg",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_sign_headers",
       "class": "ordinary",
       "group": "client/src/wstrust_tools.js",
       "area": "local"

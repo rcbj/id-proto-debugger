@@ -224,6 +224,10 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <input class="stored" type="checkbox" id="wst_sign_timestamp" name="wst_sign_timestamp" checked="checked" onchange="return wstrust_tools.buildRequestUi();" />
             <label for="wst_sign_timestamp" title="Also sign the wsu:Timestamp (in addition to the SOAP Body).">Also sign the Timestamp</label>
           </div>
+          <div class="saml-field saml-check">
+            <input class="stored" type="checkbox" id="wst_sign_headers" name="wst_sign_headers" onchange="return wstrust_tools.buildRequestUi();" />
+            <label for="wst_sign_headers" title="Also sign every SOAP header block but the wsse:Security header (the WS-Addressing headers), each by its wsu:Id. An STS whose signing policy names the SOAP Header requires it.">Also sign the SOAP headers (WS-Addressing)</label>
+          </div>
           <div class="saml-field">
             <label for="wst_sig_alg" title="XML Signature algorithm (SignatureMethod). The key pair is RSA.">Signature Algorithm</label>
             <select class="stored" id="wst_sig_alg" name="wst_sig_alg">
@@ -308,6 +312,10 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
               <option value="http://www.w3.org/2001/04/xmlenc#Element" selected="selected">Element (whole RST)</option>
               <option value="http://www.w3.org/2001/04/xmlenc#Content">Content (children only)</option>
             </select>
+          </div>
+          <div class="saml-field saml-check">
+            <input class="stored" type="checkbox" id="wst_encrypt_headers" name="wst_encrypt_headers" onchange="return wstrust_tools.buildRequestUi();" />
+            <label for="wst_encrypt_headers" title="Also encrypt every SOAP header block but the wsse:Security header (the WS-Addressing headers), each as a WS-Security 1.1 wsse11:EncryptedHeader holding an Element EncryptedData, after any signature.">Also encrypt the SOAP headers (WS-Addressing)</label>
           </div>
           <div class="saml-field">
             <label for="wst_enc_c14n" title="How the target is serialized to octets before encryption.">Canonicalization</label>
