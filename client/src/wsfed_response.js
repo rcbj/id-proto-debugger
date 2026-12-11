@@ -41,13 +41,15 @@ var history = require("./wsfed_history");
 // from `edge` above, which is how a POST reaches a static site. See
 // `session_handoff.js`.
 var sessionHandoff = require("./session_handoff");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'wsfed_response',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
 
 // Signer certificate (bare base64 DER) extracted from the token's
-// <ds:Signature>; handed to the certificate-details page via localStorage when
-// "View certificate details" is clicked.
+// <ds:Signature>; shown in the certificate dialog when "View certificate
+// details" is clicked.
 var tokenSignerCertB64 = '';
 // The issued token as originally serialized (NOT the pretty-printed textarea
 // value) — used by signature validation.
@@ -260,7 +262,7 @@ function buildTokenDetails(tokenEl) {
     }
     var certCell;
     if (tokenSignerCertB64) {
-      certCell = '<a href="/saml_cert.html?from=wsfed_response.html" ' +
+      certCell = '<a href="#" role="button" ' +
           'onclick="return wsfed_response.viewSignerCert();">View ' +
           'certificate details &rarr;</a>' +
         '<div style="word-break:break-all; font-size:0.85em; ' +
@@ -530,13 +532,7 @@ function viewSignerCert() {
     log.debug("Leaving viewSignerCert().");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view',
-        tokenSignerCertB64);
-  } catch (e) {
-    /* ignore */
-  }
-  window.open('/saml_cert.html?from=wsfed_response.html', '_blank');
+  certViewer.show(tokenSignerCertB64);
   log.debug("Leaving viewSignerCert().");
   return false;
 }

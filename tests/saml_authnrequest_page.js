@@ -78,6 +78,10 @@ const xd = requireSharedModule([
   path.join(__dirname, "xmldsig.js"),
   path.join(__dirname, "..", "common", "xmldsig.js"),
 ], "common/xmldsig.js");
+// An RSA pair with a bare self-signed certificate, synchronously: what
+// xmldsig.js's generateKeyPair() was before the debugger stopped
+// minting certificates there (see tests/xml_test_keypair.js).
+const xmlKeys = require("./xml_test_keypair");
 const sm = requireSharedModule([
   path.join(__dirname, "saml_message.js"),
   path.join(__dirname, "..", "client", "src", "saml_message.js"),
@@ -502,7 +506,7 @@ async function encryptedRequest(driver, keyPair, xml) {
   await openPage(driver);
   await decodeBlob(driver, "SAMLRequest=" + encodeURIComponent(b64));
   await checkBox(driver, "sar_decrypt_enabled", true);
-  var other = xd.generateKeyPair(2048, "not-the-recipient");
+  var other = xmlKeys.generateKeyPair(2048, "not-the-recipient");
   await setInput(driver, "sar_dec_key", other.privateKeyPem);
   await click(driver, By.xpath(
     "//input[contains(@onclick, 'saml_authnrequest.decrypt(')]"));
@@ -737,7 +741,7 @@ async function consoleIsClean(driver) {
 async function decoderActivities(driver) {
   log.debug("Entering decoderActivities().");
   log.info("Generating a test key pair (pure-JS RSA — this takes a moment).");
-  var keyPair = xd.generateKeyPair(2048, "decoder-test-sp");
+  var keyPair = xmlKeys.generateKeyPair(2048, "decoder-test-sp");
   var xml = authnRequestXml();
   await redirectBinding(driver, keyPair, xml);
   await postBinding(driver, keyPair, xml);

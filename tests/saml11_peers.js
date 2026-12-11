@@ -74,6 +74,10 @@ const xd = paths.requireSharedModule(
   [path.join(__dirname, "xmldsig.js"),
    path.join(__dirname, "..", "common", "xmldsig.js")],
   "common/xmldsig.js");
+// An RSA pair with a bare self-signed certificate, synchronously: what
+// xmldsig.js's generateKeyPair() was before the debugger stopped
+// minting certificates there (see tests/xml_test_keypair.js).
+const xmlKeys = require("./xml_test_keypair");
 const crypto = require("crypto");
 const fs = require("fs");
 
@@ -936,7 +940,7 @@ async function shibbolethArtifactHalf(base, published, user, password) {
   const acs = "https://debugger.example.test/samlacs";
   const artifactAcs = "https://debugger.example.test/samlacs/artifact";
   const relay = "https://debugger.example.test/home";
-  const spKey = xd.generateKeyPair(2048, "saml11-peers-sp");
+  const spKey = xmlKeys.generateKeyPair(2048, "saml11-peers-sp");
   const metadata =
     '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" ' +
         'xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="' + sp +

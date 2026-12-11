@@ -29,7 +29,6 @@
 // response or a history was filed as `output`, and the rest as `ordinary`.
 
 import "./did_tools.tsp";
-import "./digital_signature.tsp";
 import "./gnap.tsp";
 import "./introspection.tsp";
 import "./jsonld_contexts.tsp";

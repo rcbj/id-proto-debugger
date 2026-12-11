@@ -106,6 +106,10 @@ const xd = paths.requireSharedModule(
   [path.join(__dirname, "xmldsig.js"),
    path.join(__dirname, "..", "common", "xmldsig.js")],
   "common/xmldsig.js");
+// An RSA pair with a bare self-signed certificate, synchronously: what
+// xmldsig.js's generateKeyPair() was before the debugger stopped
+// minting certificates there (see tests/xml_test_keypair.js).
+const xmlKeys = require("./xml_test_keypair");
 
 let checks = 0;
 
@@ -1627,7 +1631,7 @@ function theSaml11ProfileDecidesTheResponseSignature() {
   });
   check('a Shibboleth-shaped 1.1 Response signature verifies through ' +
       'ResponseID, and a changed Status breaks it', function () {
-    const keyPair = xd.generateKeyPair(2048, "saml-message-engine");
+    const keyPair = xmlKeys.generateKeyPair(2048, "saml-message-engine");
     const signed = xd.signEnveloped(response11For('_shib', bearer), {
       privateKeyPem: keyPair.privateKeyPem,
       certPem: keyPair.certPem,
@@ -1672,9 +1676,9 @@ function signaturesAreCheckedAgainstTrustedKeys() {
   log.debug("Entering signaturesAreCheckedAgainstTrustedKeys().");
   const bearer = 'urn:oasis:names:tc:SAML:1.0:cm:bearer';
   const RSA = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
-  const idp = xd.generateKeyPair(2048, "front-channel");
-  const backChannel = xd.generateKeyPair(2048, "back-channel");
-  const attacker = xd.generateKeyPair(2048, "attacker");
+  const idp = xmlKeys.generateKeyPair(2048, "front-channel");
+  const backChannel = xmlKeys.generateKeyPair(2048, "back-channel");
+  const attacker = xmlKeys.generateKeyPair(2048, "attacker");
   function signWith(keyPair, id) {
     log.debug("Entering signWith().");
     log.debug("Leaving signWith().");

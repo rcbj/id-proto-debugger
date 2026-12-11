@@ -38,6 +38,8 @@ var history = require("./wstrust_history");
 // the builder dialog over them.
 var wp = require("./wstrust_protection");
 var xpathBuilder = require("./wstrust_xpath_builder");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'wstrust_tools',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -412,6 +414,16 @@ var CURVE_FOR_METHOD = {
   Ed25519: { spec: 'ed25519', cert: 'ed25519', label: 'Ed25519' }
 };
 
+// THE REQUESTOR'S KEY SIGNS AND IS ENCRYPTED TO. It signs the RST's
+// WS-Security header, and wstrust_response.js decrypts the token an STS
+// encrypted back to this certificate with it — an RSA key by key transport,
+// an EC key by ECDH-ES. So its certificate is x509.js's 'sign-encrypt'
+// profile, which that module reads through the key's family: an RSA key
+// asserts digitalSignature and keyEncipherment, an EC key digitalSignature
+// and keyAgreement (RFC 5480), an Ed25519, ML-DSA or SLH-DSA key
+// digitalSignature alone, because that is all those keys can do.
+var REQUESTOR_CERT_PROFILE = 'sign-encrypt';
+
 // Generate an EC or Ed25519 key pair and a self-signed certificate over it
 // (x509.js, the same writer the post-quantum pairs use). Ed448 has no
 // certificate writer here, so it is refused by name rather than made
@@ -435,7 +447,7 @@ function generateCurveKeys(spec) {
     publicPem: provider.exportKey(provider.publicKeyOf(key), 'spki-pem'),
     privatePem: privatePem,
     signatureAlg: pick.cert,
-    profile: 'digital-signature'
+    profile: REQUESTOR_CERT_PROFILE
   }).then(function (certPem) {
     setVal('wst_sp_private_key', privatePem);
     setVal('wst_sp_key_password', '');
@@ -485,7 +497,8 @@ function generateKeys() {
       try {
         if (pqSpec.family !== 'hsslms') {
           pqKeys.generateWithCertificate(pqSpec, x509,
-              'CN=ws-trust-debugger-client (' + pqSpec.alg + ')')
+              'CN=ws-trust-debugger-client (' + pqSpec.alg + ')',
+              REQUESTOR_CERT_PROFILE)
             .then(function (g) {
               setVal('wst_sp_private_key', g.privatePem);
               setVal('wst_sp_cert', g.certPem);
@@ -525,11 +538,18 @@ function generateKeys() {
   }
   var bits = parseInt(val('wst_key_bits'), 10) || 2048;
   setStatus('wst_call_status', 'Generating ' + bits + '-bit RSA key pair…');
-  setTimeout(function () {
+  setTimeout(async function () {
     try {
-      var kp = xd.generateKeyPair(bits, 'ws-trust-debugger-client');
+      var kp = xd.generateRsaKeyPair(bits);
+      var certPem = await x509.selfSignedCertPem({
+        subject: 'CN=ws-trust-debugger-client',
+        publicPem: kp.publicKeyPem,
+        privatePem: kp.privateKeyPem,
+        desc: { kind: 'rsa', hash: 'SHA-256' },
+        profile: REQUESTOR_CERT_PROFILE
+      });
       setVal('wst_sp_private_key', kp.privateKeyPem);
-      setVal('wst_sp_cert', kp.certPem);
+      setVal('wst_sp_cert', certPem);
       setStatus('wst_call_status', 'Key pair generated.');
       saveState();
       autoBuildRequest();
@@ -1372,12 +1392,7 @@ function viewCertificate(fieldId) {
     log.debug("Leaving viewCertificate().");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view', pem);
-  } catch (e) {
-    // No storage available in this context.
-  }
-  window.open('/saml_cert.html?from=wstrust_tools.html', '_blank');
+  certViewer.show(pem);
   log.debug("Leaving viewCertificate().");
   return false;
 }

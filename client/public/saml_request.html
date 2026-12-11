@@ -146,7 +146,7 @@ function samlSetAllPanes(expand) {
         <textarea class="stored" rows="5" id="saml_signer_cert" name="saml_signer_cert" title="IdP signing certificate. Used by the IdP to sign responses/assertions.">MIIDITCCAgmgAwIBAgIUd1iAcU9P5oRq5oHfCbNaAY+oWEwwDQYJKoZIhvcNAQELBQAwIDEeMBwGA1UEAwwVc2FtbC1kZWJ1Z2dlci1zcC10ZXN0MB4XDTI2MDcyMDAzMDI0MloXDTQ2MDcxNTAzMDI0MlowIDEeMBwGA1UEAwwVc2FtbC1kZWJ1Z2dlci1zcC10ZXN0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxzBgTVdfPjBKOcMlbKnj46Bi2PqOvedjwuCvcqzVSwBqbP0yarpI1+FRgpkKgJyFWvRbZOHt+lvTPma5oYp1pEkrzLT8ZY0+ASkrSdJd+V6SYAo++grrEs60C5nprE1hBwGG8NOHrALHUd1I6tAMeTn/BlDQ1h2M1sl1Kna3iX4CMcGQSGBoCbGiMOZ+bF2IgdBK67/jChBvgSWHKMCJrsZYo1gOF+7USDLflhQ8N5zr606B81iE+uXZ6OeZeR8bquuSzH0cmLrn+2TagYmMdHVDr8ijF0a0ck3G4wslpx0HAk6SCRbfVClTRvffygFtoQw6+YJZSQE4KWd0nvOzLwIDAQABo1MwUTAdBgNVHQ4EFgQUyewWq8ESMbfLe88jElPZbraBDmswHwYDVR0jBBgwFoAUyewWq8ESMbfLe88jElPZbraBDmswDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAQpLr7VVH9t6LUjwANjBjyd/LTgl6APZFRDosPAg39AJMr46tIf3DrcljcpWCOFKjLeuhzwThT15mZ2EX/wmifu/Tj8xk4caiz9kPE/djhmKbQn+pip2nTriJmG1B7rnOHgaUoyOBNf1A0D8qAZMWe9DoGNHfyfG9zFUL3VfGfbpHZqlEV3HmV1qF8zYh4pf8tOfOY+GhidAwt7S/Ur2NDxK3LBJM/fgnAqmT73t3WJOVmn6PpiPheitXMllB5b41TXYBedRyZCcxyv8GAEk1x1G2lVCSUap6BWbkKVP/d36iompVC7+iTYJNCUqZtc732hzkWSHSo+hmSZFSq5S46w==</textarea>
       </div>
       <div class="saml-row">
-        <a id="saml_cert_link" href="/saml_cert.html?from=saml_request.html" onclick="return saml_request.viewCertificate('saml_signer_cert');" title="Show full details of the IdP signer certificate.">View signer certificate details &rarr;</a>
+        <a id="saml_cert_link" href="#" role="button" onclick="return saml_request.viewCertificate('saml_signer_cert');" title="Show full details of the IdP signer certificate.">View signer certificate details &rarr;</a>
       </div>
     </div>
 
@@ -252,7 +252,7 @@ function samlSetAllPanes(expand) {
       </div>
       <div class="saml-note" id="saml_keypair_storage_note"></div>
       <div class="saml-row">
-        <a href="/saml_cert.html?from=saml_request.html" onclick="return saml_request.viewCertificate('saml_sp_public_key');" title="Show full details of the SP signer certificate.">View certificate details &rarr;</a>
+        <a href="#" role="button" onclick="return saml_request.viewCertificate('saml_sp_public_key');" title="Show full details of the SP signer certificate.">View certificate details &rarr;</a>
       </div>
     </div>
 
@@ -270,7 +270,7 @@ function samlSetAllPanes(expand) {
         <textarea class="stored" rows="5" id="saml_enc_cert" name="saml_enc_cert" title="Recipient certificate (PEM or bare base64 DER)."></textarea>
       </div>
       <div class="saml-row">
-        <a href="/saml_cert.html?from=saml_request.html" onclick="return saml_request.viewCertificate('saml_enc_cert');" title="Show full details of the encryption certificate.">View certificate details &rarr;</a>
+        <a href="#" role="button" onclick="return saml_request.viewCertificate('saml_enc_cert');" title="Show full details of the encryption certificate.">View certificate details &rarr;</a>
       </div>
 
       <div class="saml-field">

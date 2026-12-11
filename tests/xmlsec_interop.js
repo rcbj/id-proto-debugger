@@ -66,6 +66,10 @@ const xd = requireSharedModule([
   path.join(__dirname, "xmldsig.js"),
   path.join(__dirname, "..", "common", "xmldsig.js"),
 ], "common/xmldsig.js");
+// An RSA pair with a bare self-signed certificate, synchronously: what
+// xmldsig.js's generateKeyPair() was before the debugger stopped
+// minting certificates there (see tests/xml_test_keypair.js).
+const xmlKeys = require("./xml_test_keypair");
 
 const { SignedXml } = require("xml-crypto");
 const xmlenc = require("xml-encryption");
@@ -86,7 +90,7 @@ const XENC11 = "http://www.w3.org/2009/xmlenc11#";
 const SHA1 = DSIG_NS + "sha1";
 
 // One signing key pair reused across the checks.
-const kp = xd.generateKeyPair(2048, "xmlsec-interop-client");
+const kp = xmlKeys.generateKeyPair(2048, "xmlsec-interop-client");
 
 // --- 1) WS-Security signature -> verified by xml-crypto ---------------------
 function buildSoap() {
@@ -314,7 +318,7 @@ async function encryptionTests() {
 function decryptRoundTripTests() {
   log.debug("Entering decryptRoundTripTests().");
   log.info("== XML-Encryption round-trip (encryptXml -> decryptXml) ==");
-  const other = xd.generateKeyPair(2048, "xmlsec-interop-other");
+  const other = xmlKeys.generateKeyPair(2048, "xmlsec-interop-other");
   const cases = [
     { name: "AES-256-GCM + RSA-OAEP (SHA-256/MGF1-SHA-256)", dataAlg: XENC11 +
      "aes256-gcm", keyAlg: XENC11 + "rsa-oaep", digest: XENC + "sha256",
@@ -1262,8 +1266,10 @@ function rsaBackendTests() {
         "signing RSA-SHA256 under it", refused);
     });
   });
-  // selfSignedCertFor() signs its TBSCertificate through the same boundary;
-  // the result must still be a certificate OpenSSL accepts as self-signed.
+  // The pair's certificate comes from tests/xml_test_keypair.js now (the
+  // debugger mints none in xmldsig.js since 2026-12-11), so this no longer
+  // crosses rsaSign(); it stays as the check that the fixture every case
+  // above signs with is a certificate OpenSSL accepts as self-signed.
   const x509 = new crypto.X509Certificate(kp.certPem);
   check("the self-signed certificate verifies under node's OpenSSL",
     x509.verify(x509.publicKey));

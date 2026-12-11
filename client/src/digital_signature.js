@@ -85,6 +85,8 @@ var xmldsig = require("./xmldsig");
 // pqc.js and hbs.js loaded, which is why the XML pane can offer them at no
 // cost at all. See docs/v0.9.5/xmldsig-pqc.md.
 var xmldsigPqc = require("./xmldsig_pqc");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'digital_signature',
                                 level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -710,15 +712,16 @@ async function rsaSelfSignedCertPem() {
     subject: 'CN=digital-signature-tool',
     privatePem: val('ds_rsa_private_key'),
     publicPem: val('ds_rsa_public_key'),
-    desc: { kind: 'rsa', hash: 'SHA-256' }
+    desc: { kind: 'rsa', hash: 'SHA-256' },
+    // Every key on this page signs and nothing is encrypted to it.
+    profile: 'digital-signature'
   });
   log.debug("Leaving rsaSelfSignedCertPem().");
   return pem;
 }
 
-// Build a self-signed X.509 cert from the current RSA key pair and open the
-// certificate-details page (saml_cert.html) to inspect it. The cert is handed
-// over via localStorage ('saml_cert_view') and shown in a new tab.
+// Build a self-signed X.509 cert from the current RSA key pair and show it in
+// the certificate dialog (cert_viewer.js) over this page.
 function viewRsaCert() {
   log.debug("Entering viewRsaCert().");
   var privPem = val('ds_rsa_private_key'), pubPem = val('ds_rsa_public_key');
@@ -728,8 +731,7 @@ function viewRsaCert() {
     return false;
   }
   rsaSelfSignedCertPem().then(function (pem) {
-    if (window.localStorage) localStorage.setItem('saml_cert_view', pem);
-    window.open('/saml_cert.html?from=digital_signature.html', '_blank');
+    certViewer.show(pem);
   }).catch(function (e) {
     log.error('viewRsaCert: ' + e.message);
     setVal('ds_rsa_status', 'Certificate error: ' + e.message);
@@ -1872,7 +1874,8 @@ async function jwsDownloadKeys() {
       // key_material.js's, checked against OpenSSL in node.
       var certs = fmt === 'pkcs12' ? [await x509.selfSignedCertPem({
         subject: 'CN=jws-signing-key', privatePem: priv, publicPem: pub,
-        desc: { kind: 'rsa', hash: 'SHA-256' } })] : [];
+        desc: { kind: 'rsa', hash: 'SHA-256' },
+        profile: 'digital-signature' })] : [];
       var out = await keyMaterial.exportKeyPair({
         privatePem: priv, publicPem: pub,
         desc: { kind: 'rsa', hash: 'SHA-256' },
@@ -2103,17 +2106,22 @@ function xmlGenerateKeys() {
   var bits = parseInt(val('ds_xml_rsa_bits'), 10) || 2048;
   setVal('ds_xml_status', 'Generating an RSA ' + bits + '-bit key pair and a ' +
          'self-signed certificate — pure JS, so this takes a moment…');
-  defer(function () {
+  defer(async function () {
     try {
       // The SHARED generator, so the private key is PKCS#8 and the keystore
-      // matrix below can export it; the certificate comes from xmldsig.js,
-      // which is where forge certificate minting for XML signing already
-      // lives.
+      // matrix below can export it; the certificate is x509.js's, under the
+      // 'digital-signature' profile, like every other key on this page.
       var pair = pkEncryption.rsaGenerateKeyPair(bits);
+      var certPem = await x509.selfSignedCertPem({
+        subject: 'CN=xml-signature-tool',
+        privatePem: pair.privatePem,
+        publicPem: pair.publicPem,
+        desc: { kind: 'rsa', hash: 'SHA-256' },
+        profile: 'digital-signature'
+      });
       setVal('ds_xml_private_key', pair.privatePem);
       setVal('ds_xml_public_key', pair.publicPem);
-      setVal('ds_xml_cert', xmldsig.selfSignedCertFor(pair.privatePem,
-          pair.publicPem, 'xml-signature-tool'));
+      setVal('ds_xml_cert', certPem);
       setVal('ds_xml_status', 'Generated an RSA ' + bits + '-bit key pair ' +
              'and a self-signed certificate for KeyInfo.');
     } catch (e) {

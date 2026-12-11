@@ -5688,6 +5688,18 @@ function buildJobs() {
     env: {},
   });
 
+  // The certificate viewer's Fields tab (x509.js certificateFields() and
+  // cert_viewer.js) read against certificates OpenSSL made, the x509.js
+  // profile each page's generated key is certified under, and a source scan
+  // that no shipped file mints a certificate without one. Node only, never
+  // skipped.
+  jobs.push({
+    name: "Certificate viewer fields and per-role certificate profiles " +
+        "(in node, against OpenSSL)",
+    script: "cert_viewer_fields.js",
+    env: {},
+  });
+
   // Key generation and every keystore format — PEM, DER, JWK set and PKCS#12,
   // each with and without a password — read back by OpenSSL. This module was
   // the bottom third of jwt_tools.js and was exercised only through that page's

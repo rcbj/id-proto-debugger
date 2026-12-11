@@ -2315,74 +2315,28 @@ function decapsulateXml(doc, ed, ek, kmEl, ciphertextB64, opts, ctx) {
   return forge.util.decodeUtf8(plainBin);
 }
 
-// Generate an RSA key pair + self-signed certificate (for a fresh signing key).
-// A self-signed certificate over a key pair the caller ALREADY HAS, which is
-// what the XML Signature pane needs: its key pair comes from the shared
-// generator in pk_encryption.js (PKCS#8, so the shared keystore matrix can
-// export it — a PKCS#1 key is refused there with a bare Web Crypto DataError),
-// and only the certificate has to be minted here.
+// A fresh RSA key pair for an XML signing or decryption key: PKCS#1 private,
+// SPKI public, both PEM.
 //
-// It is node-forge rather than x509.js's issuer, and the reason is the same
-// one that keeps the rest of this file off crypto.subtle: x509.js is Web
-// Crypto and therefore async and secure-context-only, and generating a key
-// pair must not be the one action on the page that stops working over plain
-// HTTP. What it produces is a container for a public key in a KeyInfo, not a
-// credential anybody validates a chain on.
-function selfSignedCertFor(privatePem, publicPem, cn) {
-  log.debug("Entering selfSignedCertFor().");
-  var cert = forge.pki.createCertificate();
-  cert.publicKey = forge.pki.publicKeyFromPem(publicPem);
-  cert.serialNumber = '01';
-  cert.validity.notBefore = new Date();
-  cert.validity.notAfter = new Date();
-  cert.validity.notAfter.setFullYear(cert.validity.notBefore.getFullYear() + 5);
-  var attrs = [{ name: 'commonName', value: cn || 'ws-trust-debugger' }];
-  cert.setSubject(attrs);
-  cert.setIssuer(attrs);
-  // forge builds the TBSCertificate and hands its DER to `md.update()`, then
-  // calls `key.sign(md)`. The recorder keeps those octets and the key object
-  // hands them to rsaSign(), so the RSA operation is node's where there is a
-  // node (issue #302) and forge's where there is not — the certificate forge
-  // assembles around the signature is the same either way.
-  var tbs = '';
-  var digest = forge.md.sha256.create();
-  var recorder = {
-    algorithm: digest.algorithm,
-    update: function (bytes) {
-      log.debug("Entering update().");
-      tbs += bytes;
-      digest.update(bytes);
-      log.debug("Leaving update().");
-      return recorder;
-    },
-    digest: function () {
-      log.debug("Entering digest().");
-      log.debug("Leaving digest().");
-      return digest.digest();
-    }
-  };
-  cert.sign({
-    sign: function () {
-      log.debug("Entering sign().");
-      log.debug("Leaving sign().");
-      return rsaSign(privatePem, 'sha256', tbs);
-    }
-  }, recorder);
-  log.debug("Leaving selfSignedCertFor().");
-  return forge.pki.certificateToPem(cert).trim() + '\n';
-}
-
-function generateKeyPair(bits, cn) {
-  log.debug("Entering generateKeyPair().");
+// THERE IS NO CERTIFICATE HERE ANY MORE, on purpose. Until 2026-12-11 this
+// returned a node-forge self-signed certificate beside the pair (and
+// `selfSignedCertFor()` minted one for a pair the caller already had), with
+// no extensions at all: no KeyUsage, no basicConstraints, no key
+// identifiers. The reason given was that x509.js was Web Crypto and so
+// secure-context-only; since #463 it signs through crypto_provider.js and
+// works over plain HTTP like this file. So a page that needs a certificate
+// asks client/src/x509.js's `selfSignedCertPem()` for one, under the profile
+// for what the key is FOR — which only the page knows — and every
+// certificate this debugger mints carries the extensions the PKI page's
+// profile table gives it. This module stays out of it: it is in `common/`,
+// the api loads it, and the api has no pkijs.
+function generateRsaKeyPair(bits) {
+  log.debug("Entering generateRsaKeyPair().");
   var kp = forge.pki.rsa.generateKeyPair({ bits: bits || 2048, e: 0x10001 });
   var privateKeyPem = forge.pki.privateKeyToPem(kp.privateKey).trim() + '\n';
   var publicKeyPem = forge.pki.publicKeyToPem(kp.publicKey).trim() + '\n';
-  log.debug("Leaving generateKeyPair().");
-  return {
-    privateKeyPem: privateKeyPem,
-    publicKeyPem: publicKeyPem,
-    certPem: selfSignedCertFor(privateKeyPem, publicKeyPem, cn)
-  };
+  log.debug("Leaving generateRsaKeyPair().");
+  return { privateKeyPem: privateKeyPem, publicKeyPem: publicKeyPem };
 }
 
 // --- Redirect-binding query-string signature -------------------------------
@@ -4107,6 +4061,5 @@ module.exports = {
   verifyXmlSignature: verifyXmlSignature,
   verifyXmlSignatureTrusted: verifyXmlSignatureTrusted,
   certFingerprint: certFingerprint,
-  generateKeyPair: generateKeyPair,
-  selfSignedCertFor: selfSignedCertFor
+  generateRsaKeyPair: generateRsaKeyPair
 };
