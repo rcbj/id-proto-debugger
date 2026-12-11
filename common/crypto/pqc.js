@@ -1422,6 +1422,17 @@ function signWithPriv(algName, msg, priv, opts) {
   var entry = signatureAlg(algName);
   var privBytes = asBytes(priv);
   if (entry.family === 'ML-DSA') {
+    // THE EXPANDED SECRET KEY (FIPS 204's sk, RFC 9881's expandedKey arm) is
+    // what the primitive signs with, so a PKCS#8 key that arrived without its
+    // seed still signs. It is told apart by its length, which FIPS 204 fixes
+    // per parameter set and no seed can have. An AKP JWK's `priv` is still
+    // the seed; this widens what signs, not what is written.
+    if (ML_DSA_SIZES[algName] &&
+        privBytes.length === ML_DSA_SIZES[algName].secretKey) {
+      var expandedSig = entry.sign(msg, privBytes, opts);
+      log.debug("Leaving signWithPriv(). ML-DSA, expanded key.");
+      return expandedSig;
+    }
     if (privBytes.length !== 32) {
       log.debug("Leaving signWithPriv(). Bad seed length.");
       throw new Error('An ML-DSA "priv" is the 32-byte seed (RFC 9964 ' +

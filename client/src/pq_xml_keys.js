@@ -28,6 +28,7 @@
 var bunyan = require("bunyan");
 var pqx = require("./pqc_x509");
 var keyImport = require("./key_import");
+var sha3 = require("@noble/hashes/sha3");
 var cbytes = require("./crypto_bytes");
 var xd = require("./xmldsig");
 
@@ -86,10 +87,22 @@ function sameAlg(a, b) {
   return String(a || '').toLowerCase() === String(b || '').toLowerCase();
 }
 
+// The unencrypted PKCS#8 DER in a key field — a PRIVATE KEY PEM, an
+// ENCRYPTED PRIVATE KEY PEM opened with `password` (PBES2, or the PKCS#12
+// schemes), or bare base64 of either — or null when there is none.
+function pkcs8Of(text, password) {
+  log.debug("Entering pkcs8Of().");
+  var found = keyImport.privateKeyDer(text, password);
+  log.debug("Leaving pkcs8Of(). " + (found ? found.source : 'none'));
+  return found ? found.der : null;
+}
+
 // The private key for `spec` (an xmldsig SIG_METHODS entry): the bytes the
-// signer takes (the 32-octet seed for ML-DSA, the raw key for SLH-DSA) and
-// how it was written. Throws a sentence a page can show.
-function readPrivate(text, spec) {
+// signer takes (the 32-octet seed for ML-DSA, or its expanded secret key when
+// the PKCS#8 carried no seed; the raw key for SLH-DSA) and how it was
+// written. An encrypted PKCS#8 is opened with `password`. Throws a sentence
+// a page can show.
+function readPrivate(text, spec, password) {
   log.debug("Entering readPrivate(). alg=" + spec.alg);
   var t = String(text || '').trim();
   if (!t) {
@@ -100,13 +113,7 @@ function readPrivate(text, spec) {
     log.debug("Leaving readPrivate(). Hex.");
     return { priv: hexBytes(t), form: 'hex' };
   }
-  if (keyImport.isEncryptedKeyText(t)) {
-    log.debug("Leaving readPrivate(). Encrypted.");
-    throw new Error('An encrypted ' + spec.label + ' private key is not ' +
-        'read here; export it unencrypted (openssl pkey -in key.pem) and ' +
-        'paste that.');
-  }
-  var der = derOf(t, ['PRIVATE KEY']);
+  var der = pkcs8Of(t, password);
   var decoded = null;
   try {
     decoded = der ? pqx.decodePkcs8(der) : null;
@@ -126,11 +133,11 @@ function readPrivate(text, spec) {
         'Signature Algorithm is ' + spec.alg + '.');
   }
   if (!decoded.priv) {
+    // RFC 9881 section 6's expandedKey arm: no seed to re-derive from, and
+    // FIPS 204's sk is what the primitive signs with anyway (pqc.js's
+    // signWithPriv() takes it by its length).
     log.debug("Leaving readPrivate(). Expanded key only.");
-    throw new Error('This ' + decoded.alg + ' private key carries only the ' +
-        'expanded key and no seed (RFC 9881 section 6); export the seed ' +
-        'form (OpenSSL 3.5: openssl pkey -provparam ' +
-        'ml-dsa.output_formats=seed-only).');
+    return { priv: decoded.expanded, form: 'pkcs8', expanded: true };
   }
   log.debug("Leaving readPrivate(). PKCS#8 " + decoded.form + ".");
   return { priv: decoded.priv, form: 'pkcs8' };
@@ -201,11 +208,33 @@ function equalBytes(a, b) {
 // `keyInfoXml`-ready `pub` (a DEREncodedKeyValue, the older shape). The key
 // and the certificate are checked to be one pair, because a signature whose
 // KeyInfo names somebody else's key verifies for nobody and says nothing.
-function signingMaterial(keyText, pubText, spec) {
+function signingMaterial(keyText, pubText, spec, password) {
   log.debug("Entering signingMaterial(). alg=" + spec.alg);
-  var key = readPrivate(keyText, spec);
+  var key = readPrivate(keyText, spec, password);
   var pub = readPublic(pubText, spec);
   var derived = null;
+  if (key.expanded) {
+    // FIPS 204's public key is not recoverable from sk without the matrix
+    // arithmetic, but sk carries tr = SHAKE256(pk, 64 octets) at bytes
+    // 64..127 (rho || K || tr || ...), which says whether a certificate's
+    // key is this one's exactly.
+    if (!pub.pub) {
+      log.debug("Leaving signingMaterial(). Expanded key, no public key.");
+      throw new Error('This ' + spec.alg + ' private key carries only the ' +
+          'expanded key (no seed), from which the public key cannot be ' +
+          'derived: give its certificate too.');
+    }
+    var tr = sha3.shake256(pub.pub, { dkLen: 64 });
+    if (!equalBytes(tr, key.priv.subarray(64, 128))) {
+      log.debug("Leaving signingMaterial(). Expanded key, not one pair.");
+      throw new Error('The private key and the ' +
+          (pub.certPem ? 'certificate' : 'public key') + ' are not one ' +
+          spec.alg + ' key pair.');
+    }
+    log.debug("Leaving signingMaterial(). Expanded key.");
+    return { priv: key.priv, pub: pub.pub, certPem: pub.certPem,
+             keyForm: key.form };
+  }
   try {
     derived = pqx.publicFromPrivate(spec.alg, key.priv);
   } catch (e) {
@@ -260,7 +289,8 @@ async function generateWithCertificate(spec, x509, subject) {
 // `signerFor` is xmldsig_pqc.js's, handed in rather than required: the tests
 // image lays modules flat and its xmldsig_pqc.js is a TEST of that name
 // (tests/Dockerfile says why), so a require here would load the test.
-function signingOptions(spec, keyText, pubText, signerFor, onKeyAdvanced) {
+function signingOptions(spec, keyText, pubText, signerFor, onKeyAdvanced,
+                        password) {
   log.debug("Entering signingOptions(). alg=" + spec.alg);
   if (spec.family === 'hsslms') {
     log.debug("Leaving signingOptions(). HSS/LMS, hex.");
@@ -277,7 +307,7 @@ function signingOptions(spec, keyText, pubText, signerFor, onKeyAdvanced) {
       keyInfoXml: xd.derEncodedKeyValueXml(hexBytes(pubText))
     };
   }
-  var m = signingMaterial(keyText, pubText, spec);
+  var m = signingMaterial(keyText, pubText, spec, password);
   var signer = signerFor(m.priv, {});
   if (m.certPem) {
     log.debug("Leaving signingOptions(). With the certificate.");
@@ -314,9 +344,10 @@ function kemUri(alg) {
 }
 
 // The decapsulation key (FIPS 203's expanded dk, what the primitive takes)
-// and its parameter set, from a PKCS#8 (seed, expandedKey or both arm) or
-// hex of the expanded key; null when the text is not an ML-KEM key at all.
-function readKemPrivate(text) {
+// and its parameter set, from a PKCS#8 (seed, expandedKey or both arm; an
+// encrypted one opened with `password`) or hex of the expanded key; null
+// when the text is not an ML-KEM key at all.
+function readKemPrivate(text, password) {
   log.debug("Entering readKemPrivate().");
   var t = String(text || '').trim();
   if (!t) {
@@ -329,7 +360,16 @@ function readKemPrivate(text) {
     log.debug("Leaving readKemPrivate(). Hex, " + (byLength || 'not ML-KEM'));
     return byLength ? { alg: byLength, dk: raw } : null;
   }
-  var der = derOf(t, ['PRIVATE KEY']);
+  var der = null;
+  try {
+    der = pkcs8Of(t, password);
+  } catch (e) {
+    // An encrypted key with no password, or the wrong one, is not an
+    // ML-KEM key this function can say anything about: the caller's
+    // classical reader asks for the password in its own words.
+    log.debug("Caught in readKemPrivate(): " + e.message);
+    der = null;
+  }
   var decoded = null;
   try {
     decoded = der ? pqx.decodePkcs8(der) : null;
@@ -405,9 +445,9 @@ function kemEncryptionOptions(certText, kemFor) {
 
 // xmldsig.decryptXml() options for an ML-KEM private key, or null for any
 // other key.
-function kemDecryptionOptions(keyText, kemFor) {
+function kemDecryptionOptions(keyText, kemFor, password) {
   log.debug("Entering kemDecryptionOptions().");
-  var k = readKemPrivate(keyText);
+  var k = readKemPrivate(keyText, password);
   if (!k) {
     log.debug("Leaving kemDecryptionOptions(). Not ML-KEM.");
     return null;

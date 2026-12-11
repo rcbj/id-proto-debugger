@@ -29,6 +29,10 @@ var x509 = require("./x509");
 var hbs = require("./hbs");
 var wm = require("./wstrust_msg");
 var keyImport = require("./key_import");
+// EC and Ed25519 key generation for the Generate Keys button (#639's key
+// formats). Staged flat beside this module in the bundle, as key_import.js
+// takes it.
+var provider = require("./crypto_provider");
 var history = require("./wstrust_history");
 var log = bunyan.createLogger({ name: 'wstrust_tools',
     level: appconfig.logLevel });
@@ -378,6 +382,68 @@ function pqMethod() {
   return (spec && spec.postQuantum) ? spec : null;
 }
 
+// The ECDSA or EdDSA SignatureMethod selected, or null for RSA and the
+// post-quantum ones.
+function curveMethod() {
+  log.debug("Entering curveMethod().");
+  var spec = xd.SIG_METHODS[val('wst_sig_alg') || xd.SIG_ALG_RSA_SHA256];
+  log.debug("Leaving curveMethod().");
+  return (spec && (spec.family === 'ecdsa' || spec.family === 'eddsa'))
+    ? spec : null;
+}
+
+// The key a Generate Keys press makes for an ECDSA or EdDSA method, and the
+// certificate's signature algorithm: the curve that pairs with the method's
+// hash (P-256 with SHA-256, P-384 with SHA-384, P-521 with SHA-512), as
+// RFC 5480 and every TLS profile pair them; any curve signs under any of the
+// three, and a loaded key keeps its own.
+var CURVE_FOR_METHOD = {
+  sha256: { spec: 'ec-p256', cert: 'sha256-ecdsa', label: 'EC P-256' },
+  sha384: { spec: 'ec-p384', cert: 'sha384-ecdsa', label: 'EC P-384' },
+  sha512: { spec: 'ec-p521', cert: 'sha512-ecdsa', label: 'EC P-521' },
+  sha1: { spec: 'ec-p256', cert: 'sha256-ecdsa', label: 'EC P-256' },
+  Ed25519: { spec: 'ed25519', cert: 'ed25519', label: 'Ed25519' }
+};
+
+// Generate an EC or Ed25519 key pair and a self-signed certificate over it
+// (x509.js, the same writer the post-quantum pairs use). Ed448 has no
+// certificate writer here, so it is refused by name rather than made
+// without one.
+function generateCurveKeys(spec) {
+  log.debug("Entering generateCurveKeys(). " + spec.label);
+  var pick = spec.family === 'eddsa' ? CURVE_FOR_METHOD[spec.curve]
+                                     : CURVE_FOR_METHOD[spec.hash];
+  if (!pick) {
+    setStatus('wst_call_status', spec.label + ': no key pair is generated ' +
+              'here (there is no ' + spec.curve + ' certificate writer). ' +
+              'Load an ' + spec.curve + ' key and its certificate instead.');
+    log.debug("Leaving generateCurveKeys(). Not generated here.");
+    return;
+  }
+  setStatus('wst_call_status', 'Generating an ' + pick.label + ' key pair…');
+  var key = provider.generateKeyPair(pick.spec);
+  var privatePem = provider.exportKey(key, 'pkcs8-pem');
+  x509.selfSignedCertPem({
+    subject: 'CN=ws-trust-debugger-client (' + pick.label + ')',
+    publicPem: provider.exportKey(provider.publicKeyOf(key), 'spki-pem'),
+    privatePem: privatePem,
+    signatureAlg: pick.cert,
+    profile: 'digital-signature'
+  }).then(function (certPem) {
+    setVal('wst_sp_private_key', privatePem);
+    setVal('wst_sp_key_password', '');
+    setVal('wst_sp_cert', certPem);
+    setStatus('wst_call_status', 'Generated an ' + pick.label + ' key pair ' +
+              'and a self-signed certificate, for ' + spec.label + '.');
+    saveState();
+    autoBuildRequest();
+  }, function (err) {
+    log.error('generateCurveKeys: ' + err.message);
+    setStatus('wst_call_status', 'Key generation error: ' + err.message);
+  });
+  log.debug("Leaving generateCurveKeys().");
+}
+
 function pqBytesToHex(bytes) {
   log.debug("Entering pqBytesToHex().");
   var view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -391,6 +457,19 @@ function pqBytesToHex(bytes) {
 
 function generateKeys() {
   log.debug("Entering generateKeys().");
+  var curveSpec = curveMethod();
+  if (curveSpec) {
+    setTimeout(function () {
+      try {
+        generateCurveKeys(curveSpec);
+      } catch (e) {
+        log.error('generateKeys: ' + e.message);
+        setStatus('wst_call_status', 'Key generation error: ' + e.message);
+      }
+    }, 20);
+    log.debug("Leaving generateKeys(). ECDSA / EdDSA.");
+    return false;
+  }
   var pqSpec = pqMethod();
   if (pqSpec) {
     setStatus('wst_call_status', 'Generating a ' + pqSpec.label + ' key ' +
@@ -674,7 +753,7 @@ function signWsSecurity(soapXml) {
     ? pqKeys.signingOptions(pqSpec, priv, val('wst_sp_cert'),
         xdPqc.signerFor, function (next) {
           setVal('wst_sp_private_key', pqBytesToHex(next));
-        })
+        }, val('wst_sp_key_password'))
     : classicalSigningKey(priv);
   log.debug("Leaving signWsSecurity().");
   return xd.signWsSecurity(soapXml, Object.assign({
@@ -688,17 +767,25 @@ function signWsSecurity(soapXml) {
 // pasted or imported (#639): the key as PKCS#8, PKCS#1, SEC1, an encrypted
 // PKCS#8 or OpenSSL-encrypted key with the Key Password field, or bare
 // base64 DER; the certificate as PEM (a chain after it is kept and ignored
-// here) or bare base64 DER. xmldsig.js's classical WS-Security signer is RSA,
-// so another key type is named rather than failing deep inside forge.
+// here) or bare base64 DER. The key has to be the Signature Algorithm's kind
+// — RSA, EC for ECDSA, Ed25519 / Ed448 for EdDSA — and a mismatch is named
+// here rather than failing deep inside the signer.
 function classicalSigningKey(text) {
   log.debug("Entering classicalSigningKey().");
   var read = keyImport.readPrivateKey(text, val('wst_sp_key_password'));
-  if (read.key.type !== 'rsa') {
-    log.debug("Leaving classicalSigningKey(). Not RSA.");
-    throw new Error('The private key is ' + read.description + '; the ' +
-        'classical WS-Security signer here signs with RSA. Choose a ' +
-        'post-quantum Signature Algorithm for an ML-DSA / SLH-DSA key, or ' +
-        'use an RSA key.');
+  var spec = xd.SIG_METHODS[val('wst_sig_alg') || xd.SIG_ALG_RSA_SHA256] ||
+      { family: 'rsa', label: 'RSA' };
+  var want = { rsa: 'rsa', ecdsa: 'ec', eddsa: 'okp' }[spec.family];
+  if (read.key.type !== want ||
+      (spec.family === 'eddsa' && read.key.curve !== spec.curve)) {
+    log.debug("Leaving classicalSigningKey(). Not the method's key type.");
+    var hint = read.key.type === 'rsa' ? 'an RSA method'
+      : read.key.type === 'ec' ? 'an ECDSA method'
+      : read.key.type === 'okp' ? 'the EdDSA ' + read.key.curve + ' method'
+      : 'a post-quantum method';
+    throw new Error('The private key is ' + read.description + ' and the ' +
+        'Signature Algorithm is ' + spec.label + '. Choose ' + hint +
+        ' for this key, or load a key of the method\'s kind.');
   }
   var certs = keyImport.readCertificates(val('wst_sp_cert'));
   if (!certs.length) {
@@ -743,8 +830,11 @@ function loadCertificateFile(input, fieldId) {
       setVal(fieldId, pems.join(''));
       saveState();
       autoBuildRequest();
+      var leafKey = keyImport.describeCertificateKey(pems[0]);
       setStatus('wst_call_status', 'Loaded ' + pems.length +
-                ' certificate(s) from ' + file.name + '.');
+                ' certificate(s) from ' + file.name +
+                (leafKey ? ' (the first carries an ' + leafKey + ' key)'
+                         : '') + '.');
     } catch (e) {
       log.debug("Caught in loadCertificateFile(): " + e.message);
       setStatus('wst_call_status', file.name + ': ' + e.message);
@@ -776,7 +866,10 @@ function loadKeyFile(input) {
     }
     saveState();
     autoBuildRequest();
-    setStatus('wst_call_status', 'Loaded the key from ' + file.name + '.');
+    setStatus('wst_call_status', 'Loaded ' +
+              keyImport.describePrivateKey(val('wst_sp_private_key'),
+                                           val('wst_sp_key_password')) +
+              ' from ' + file.name + '.');
   };
   reader.readAsArrayBuffer(file);
   log.debug("Leaving loadKeyFile().");

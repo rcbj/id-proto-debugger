@@ -219,7 +219,7 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
           <label for="wst_sign_request" title="Sign the SOAP Body (and optionally the Timestamp) with a WS-Security XML digital signature.">Digitally sign the request</label>
         </div>
         <div class="saml-sub" id="wst_signing_section">
-          <div class="saml-sub-title">Signing Key Pair (X.509 / RSA)</div>
+          <div class="saml-sub-title">Signing Key Pair (X.509: RSA, EC, EdDSA or post-quantum)</div>
           <div class="saml-field saml-check">
             <input class="stored" type="checkbox" id="wst_sign_timestamp" name="wst_sign_timestamp" checked="checked" onchange="return wstrust_tools.buildRequestUi();" />
             <label for="wst_sign_timestamp" title="Also sign the wsu:Timestamp (in addition to the SOAP Body).">Also sign the Timestamp</label>
@@ -229,28 +229,33 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <label for="wst_sign_headers" title="Also sign every SOAP header block but the wsse:Security header (the WS-Addressing headers), each by its wsu:Id. An STS whose signing policy names the SOAP Header requires it.">Also sign the SOAP headers (WS-Addressing)</label>
           </div>
           <div class="saml-field">
-            <label for="wst_sig_alg" title="XML Signature algorithm (SignatureMethod). The key pair is RSA.">Signature Algorithm</label>
+            <label for="wst_sig_alg" title="XML Signature algorithm (SignatureMethod). The key pair has to be its kind: RSA for the RSA methods, EC (P-256, P-384, P-521) for ECDSA, Ed25519 or Ed448 for EdDSA, ML-DSA or SLH-DSA for the post-quantum methods. Generate Keys makes a pair of the selected kind.">Signature Algorithm</label>
             <select class="stored" id="wst_sig_alg" name="wst_sig_alg">
               <option value="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" selected="selected">RSA-SHA256</option>
               <option value="http://www.w3.org/2000/09/xmldsig#rsa-sha1">RSA-SHA1</option>
               <option value="http://www.w3.org/2001/04/xmldsig-more#rsa-sha384">RSA-SHA384</option>
               <option value="http://www.w3.org/2001/04/xmldsig-more#rsa-sha512">RSA-SHA512</option>
+              <option value="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256">ECDSA-SHA256</option>
+              <option value="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384">ECDSA-SHA384</option>
+              <option value="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512">ECDSA-SHA512</option>
+              <option value="http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519">EdDSA Ed25519 (RFC 9231)</option>
+              <option value="http://www.w3.org/2021/04/xmldsig-more#eddsa-ed448">EdDSA Ed448 (RFC 9231)</option>
             </select>
           </div>
           <div class="saml-row">
             <div class="saml-grow">
-              <label for="wst_key_bits" title="RSA modulus size for a generated key pair.">Key Size</label>
+              <label for="wst_key_bits" title="RSA modulus size for a generated RSA key pair; the other kinds ignore it.">Key Size</label>
               <select class="stored" id="wst_key_bits" name="wst_key_bits">
                 <option value="2048" selected="selected">2048</option>
                 <option value="3072">3072</option>
                 <option value="4096">4096</option>
               </select>
             </div>
-            <input type="button" class="saml-btn" value="Generate Keys" onclick="return wstrust_tools.generateKeys();" title="Generate a fresh RSA key pair + self-signed certificate." />
+            <input type="button" class="saml-btn" value="Generate Keys" onclick="return wstrust_tools.generateKeys();" title="Generate a fresh key pair of the Signature Algorithm's kind (RSA at the Key Size, EC on the curve that pairs with an ECDSA method's hash, Ed25519, ML-DSA, SLH-DSA, HSS/LMS) and a self-signed certificate." />
             <input type="button" class="saml-btn" value="Download" onclick="return wstrust_tools.downloadKeys();" title="Download the key pair as PEM." />
           </div>
           <div class="saml-field">
-            <label class="saml-has-copy" title="Client private signing key: PKCS#8 (PRIVATE KEY), PKCS#1 (RSA PRIVATE KEY), SEC1 (EC PRIVATE KEY), an encrypted PKCS#8 or OpenSSL-encrypted key with its password below, or bare base64 DER. A post-quantum key is hex.">Private Key <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_sp_private_key');">Copy</button></label>
+            <label class="saml-has-copy" title="Client private signing key — RSA, EC, Ed25519 / Ed448, ML-DSA or SLH-DSA: PKCS#8 (PRIVATE KEY; for ML-DSA the seed, expandedKey or both form), PKCS#1 (RSA PRIVATE KEY), SEC1 (EC PRIVATE KEY), an encrypted PKCS#8 or OpenSSL-encrypted key with its password below, or bare base64 DER. An older post-quantum or HSS/LMS key may be hex.">Private Key <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_sp_private_key');">Copy</button></label>
             <textarea class="stored" rows="4" id="wst_sp_private_key" name="wst_sp_private_key"></textarea>
           </div>
           <div class="saml-row">
@@ -265,10 +270,10 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
           </div>
           <div class="saml-row">
             <label for="wst_sp_cert_file">Load certificate file</label>
-            <input type="file" id="wst_sp_cert_file" accept=".pem,.crt,.cer,.der" onchange="return wstrust_tools.loadCertificateFile(this, 'wst_sp_cert');" />
+            <input type="file" id="wst_sp_cert_file" accept=".pem,.crt,.cer,.der,.txt" onchange="return wstrust_tools.loadCertificateFile(this, 'wst_sp_cert');" />
           </div>
           <div class="saml-row">
-            <label for="wst_sp_p12" title="Read a PKCS#12 keystore in the browser: its private key fills Private Key, its certificate (and any chain) fills Certificate. Nothing is uploaded, and the password is never stored.">Import PKCS#12 (.p12 / .pfx)</label>
+            <label for="wst_sp_p12" title="Read a PKCS#12 keystore in the browser — an RSA, EC, Ed25519, ML-DSA or SLH-DSA key: its private key fills Private Key, its certificate (and any chain) fills Certificate. Nothing is uploaded, and the password is never stored.">Import PKCS#12 (.p12 / .pfx)</label>
             <input type="file" id="wst_sp_p12" accept=".p12,.pfx" />
             <input type="password" id="wst_sp_p12_password" placeholder="PKCS#12 password" autocomplete="off" />
             <input type="button" class="saml-btn" value="Import" onclick="return wstrust_tools.importSigningP12();" />
@@ -296,8 +301,8 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <code>KeyDescriptor use="encryption"</code>.
             <code>GET /sts/cert</code> is the signing certificate.</p>
           <div class="saml-field">
-            <label class="saml-has-copy" title="Recipient certificate that wraps the session key, or an ML-KEM recipient that the content key is encapsulated to.">Encryption Certificate <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_enc_cert');">Copy</button></label>
-            <textarea class="stored" rows="5" id="wst_enc_cert" name="wst_enc_cert" title="Recipient certificate (PEM or bare base64 DER). An ML-KEM recipient (an RFC 9935 certificate, a PUBLIC KEY PEM, or hex) is encapsulated to with HKDF and AES-GCM, whatever the Key Transport menu says."></textarea>
+            <label class="saml-has-copy" title="Recipient certificate that wraps the session key (RSA), that the key is agreed with (EC, ECDH-ES), or an ML-KEM recipient that the content key is encapsulated to.">Encryption Certificate <button type="button" class="saml-copy" onclick="return wstrust_tools.copyField('wst_enc_cert');">Copy</button></label>
+            <textarea class="stored" rows="5" id="wst_enc_cert" name="wst_enc_cert" title="Recipient certificate (PEM or bare base64 DER). An RSA recipient takes the Key Transport menu's method. An EC recipient (P-256, P-384, P-521) has the content key wrapped with kw-aes256 under a key agreed with ECDH-ES and ConcatKDF (XML Encryption 1.1), and an ML-KEM recipient (an RFC 9935 certificate, a PUBLIC KEY PEM, or hex) is encapsulated to with HKDF and AES-GCM, whatever the Key Transport menu says."></textarea>
           </div>
           <div class="saml-row">
             <label for="wst_enc_cert_file">Load certificate file</label>
