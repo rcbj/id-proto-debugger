@@ -4347,6 +4347,72 @@
       "area": "local"
     },
     {
+      "key": "wstrust_wst_encrypt_request_elements",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_accept_unnamed_encrypted",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_enc_cert",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_enc_data_alg",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_enc_key_alg",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_encrypt_response",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_encrypt_response_elements",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_protection_order",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_recipient_xpath",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_sign_response",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_expect_sign_response_elements",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
       "key": "wstrust_wst_key_bits",
       "class": "ordinary",
       "group": "client/src/wstrust_tools.js",
@@ -4414,6 +4480,12 @@
     },
     {
       "key": "wstrust_wst_sign_request",
+      "class": "ordinary",
+      "group": "client/src/wstrust_tools.js",
+      "area": "local"
+    },
+    {
+      "key": "wstrust_wst_sign_request_elements",
       "class": "ordinary",
       "group": "client/src/wstrust_tools.js",
       "area": "local"

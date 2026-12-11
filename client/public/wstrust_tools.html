@@ -216,18 +216,22 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
         <div class="saml-sub-title">Message Protection</div>
         <div class="saml-field saml-check">
           <input class="stored" type="checkbox" id="wst_sign_request" name="wst_sign_request" onchange="return wstrust_tools.onSignChange();" />
-          <label for="wst_sign_request" title="Sign the SOAP Body (and optionally the Timestamp) with a WS-Security XML digital signature.">Digitally sign the request</label>
+          <label for="wst_sign_request" title="Sign what the signing map selects with a WS-Security XML digital signature (iya-sts: wstrustSignRequest). Putting the map to use turns this on.">Digitally sign the request</label>
         </div>
         <div class="saml-sub" id="wst_signing_section">
           <div class="saml-sub-title">Signing Key Pair (X.509: RSA, EC, EdDSA or post-quantum)</div>
-          <div class="saml-field saml-check">
-            <input class="stored" type="checkbox" id="wst_sign_timestamp" name="wst_sign_timestamp" checked="checked" onchange="return wstrust_tools.buildRequestUi();" />
-            <label for="wst_sign_timestamp" title="Also sign the wsu:Timestamp (in addition to the SOAP Body).">Also sign the Timestamp</label>
+          <div class="saml-field wst-presets">
+            <label title="Each box is a set of expressions in the map below: ticked when all of them are there, and ticking or unticking one writes the map. The map is the one record of what is covered.">Presets</label>
+            <span class="wst-preset"><input type="checkbox" id="wst_sign_body" name="wst_sign_body" onchange="return wstrust_tools.onPresetChange('wst_sign_body');" /> <label for="wst_sign_body" title="soap:Body itself (sp:SignedParts/sp:Body).">Body</label></span>
+            <span class="wst-preset"><input type="checkbox" id="wst_sign_timestamp" name="wst_sign_timestamp" onchange="return wstrust_tools.onPresetChange('wst_sign_timestamp');" /> <label for="wst_sign_timestamp" title="The security header&#x27;s wsu:Timestamp.">Timestamp</label></span>
+            <span class="wst-preset"><input type="checkbox" id="wst_sign_headers" name="wst_sign_headers" onchange="return wstrust_tools.onPresetChange('wst_sign_headers');" /> <label for="wst_sign_headers" title="Every SOAP header block but wsse:Security (the WS-Addressing headers), each by its wsu:Id.">Header</label></span>
           </div>
-          <div class="saml-field saml-check">
-            <input class="stored" type="checkbox" id="wst_sign_headers" name="wst_sign_headers" onchange="return wstrust_tools.buildRequestUi();" />
-            <label for="wst_sign_headers" title="Also sign every SOAP header block but the wsse:Security header (the WS-Addressing headers), each by its wsu:Id. An STS whose signing policy names the SOAP Header requires it.">Also sign the SOAP headers (WS-Addressing)</label>
+          <div class="saml-field">
+            <label class="saml-has-copy" for="wst_sign_request_elements" title="Every element these expressions select is a Reference in the signature, by its wsu:Id (given one when it has no id; an element with an id keeps it). The Body is referenced first and the Timestamp second, as before the maps. An expression that matches nothing is a warning on the status line. One XPath expression per line, in the iya-sts subset: /, //, *, a name, prefix:local, |, and predicates local-name()=&#x27;…&#x27;, namespace-uri()=&#x27;…&#x27; and @attr joined by &#x27;and&#x27;, any of them inside one not(…). Prefixes are fixed: soap, soap11, soap12, wsse, wsse11, wsu, wst, wst14, wst2005, wst2004, wsa, wsa2004, saml, saml11, ds, xenc, wsp.">Signing map (what the signature covers) <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_sign_request_elements" data-xpath-target="wst_sign_request_elements" title="Open the XPath builder for this map.">XPath builder…</button></label>
+            <textarea class="stored wst-map" rows="4" id="wst_sign_request_elements" name="wst_sign_request_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_sign_request_elements');">/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body
+/soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp | /soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp</textarea>
           </div>
+          <div class="saml-note saml-bad saml-hidden" id="wst_sign_request_elements_problems"></div>
           <div class="saml-field">
             <label for="wst_sig_alg" title="XML Signature algorithm (SignatureMethod). The key pair has to be its kind: RSA for the RSA methods, EC (P-256, P-384, P-521) for ECDSA, Ed25519 or Ed448 for EdDSA, ML-DSA or SLH-DSA for the post-quantum methods. Generate Keys makes a pair of the selected kind.">Signature Algorithm</label>
             <select class="stored" id="wst_sig_alg" name="wst_sig_alg">
@@ -290,10 +294,10 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
 
         <div class="saml-field saml-check">
           <input class="stored" type="checkbox" id="wst_encrypt_request" name="wst_encrypt_request" onchange="return wstrust_tools.onEncryptChange();" />
-          <label for="wst_encrypt_request" title="Encrypt the SOAP Body content with XML Encryption (applied after signing).">Encrypt the request body</label>
+          <label for="wst_encrypt_request" title="Encrypt what the encryption map selects with XML Encryption, after any signature (iya-sts: wstrustEncryptRequest). Putting the map to use turns this on.">Encrypt the request</label>
         </div>
         <div class="saml-sub" id="wst_encryption_section">
-          <div class="saml-sub-title">Request Body Encryption (XML-Enc)</div>
+          <div class="saml-sub-title">Request Encryption (XML-Enc)</div>
           <p class="saml-note"><strong>Note:</strong> Encryption runs in the
             browser, after any signature. Paste the relying party's
             WS-Trust decryption certificate, or, when that application
@@ -312,16 +316,22 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <a href="/saml_cert.html?from=wstrust_tools.html" onclick="return wstrust_tools.viewCertificate('wst_enc_cert');" title="Show full details of the encryption certificate.">View certificate details &rarr;</a>
           </div>
           <div class="saml-field">
-            <label for="wst_enc_type" title="XML-Enc Type.">Encrypted Type</label>
+            <label for="wst_enc_type" title="XML-Enc Type for a selected element that is neither soap:Body (always its content) nor a header block (always an EncryptedHeader).">Encrypted Type</label>
             <select class="stored" id="wst_enc_type" name="wst_enc_type">
-              <option value="http://www.w3.org/2001/04/xmlenc#Element" selected="selected">Element (whole RST)</option>
-              <option value="http://www.w3.org/2001/04/xmlenc#Content">Content (children only)</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#Element" selected="selected">Element (each selected element whole)</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#Content">Content (each selected element's children)</option>
             </select>
           </div>
-          <div class="saml-field saml-check">
-            <input class="stored" type="checkbox" id="wst_encrypt_headers" name="wst_encrypt_headers" onchange="return wstrust_tools.buildRequestUi();" />
-            <label for="wst_encrypt_headers" title="Also encrypt every SOAP header block but the wsse:Security header (the WS-Addressing headers), each as a WS-Security 1.1 wsse11:EncryptedHeader holding an Element EncryptedData, after any signature.">Also encrypt the SOAP headers (WS-Addressing)</label>
+          <div class="saml-field wst-presets">
+            <label title="Each box is a set of expressions in the map below: ticked when all of them are there, and ticking or unticking one writes the map. The map is the one record of what is covered.">Presets</label>
+            <span class="wst-preset"><input type="checkbox" id="wst_encrypt_body" name="wst_encrypt_body" onchange="return wstrust_tools.onPresetChange('wst_encrypt_body');" /> <label for="wst_encrypt_body" title="The Body&#x27;s content, soap:Body/* (sp:EncryptedParts/sp:Body).">Body</label></span>
+            <span class="wst-preset"><input type="checkbox" id="wst_encrypt_headers" name="wst_encrypt_headers" onchange="return wstrust_tools.onPresetChange('wst_encrypt_headers');" /> <label for="wst_encrypt_headers" title="Every SOAP header block but wsse:Security, each as a WS-Security 1.1 wsse11:EncryptedHeader.">Header</label></span>
           </div>
+          <div class="saml-field">
+            <label class="saml-has-copy" for="wst_encrypt_request_elements" title="Every element these expressions select is encrypted, deepest first: soap:Body itself as its content, a header block as a wsse11:EncryptedHeader, anything else as the Encrypted Type menu says. A map that selects nothing at all is refused. One XPath expression per line, in the iya-sts subset: /, //, *, a name, prefix:local, |, and predicates local-name()=&#x27;…&#x27;, namespace-uri()=&#x27;…&#x27; and @attr joined by &#x27;and&#x27;, any of them inside one not(…). Prefixes are fixed: soap, soap11, soap12, wsse, wsse11, wsu, wst, wst14, wst2005, wst2004, wsa, wsa2004, saml, saml11, ds, xenc, wsp.">Encryption map (what is encrypted) <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_encrypt_request_elements" data-xpath-target="wst_encrypt_request_elements" title="Open the XPath builder for this map.">XPath builder…</button></label>
+            <textarea class="stored wst-map" rows="4" id="wst_encrypt_request_elements" name="wst_encrypt_request_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_encrypt_request_elements');">/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*</textarea>
+          </div>
+          <div class="saml-note saml-bad saml-hidden" id="wst_encrypt_request_elements_problems"></div>
           <div class="saml-field">
             <label for="wst_enc_c14n" title="How the target is serialized to octets before encryption.">Canonicalization</label>
             <select class="stored" id="wst_enc_c14n" name="wst_enc_c14n">
@@ -367,6 +377,89 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
               <option value="http://www.w3.org/2009/xmlenc11#mgf1sha384">MGF1 with SHA-384</option>
               <option value="http://www.w3.org/2009/xmlenc11#mgf1sha512">MGF1 with SHA-512</option>
             </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- ----- Response Protection (expected) ----- -->
+      <div class="saml-sub" id="wst_expect_pane">
+        <div class="saml-sub-title">Response Protection (expected, checked on the response page)</div>
+        <p class="saml-note">What the STS's answer is <strong>expected</strong> to carry — the response half of the iya-sts console's WS-Trust protection settings. Nothing here changes the request: the WS-Trust Response page reports, per expression, whether each selected element arrived signed (covered by a verified Reference) and encrypted, and whether the order and algorithms match. A mismatch is shown; decryption and display go on.</p>
+        <div class="saml-field saml-check">
+          <input class="stored" type="checkbox" id="wst_expect_sign_response" name="wst_expect_sign_response" onchange="return wstrust_tools.onExpectSignChange();" />
+          <label for="wst_expect_sign_response" title="Expect a signed answer (iya-sts: wstrustSignResponse).">Expect the response signed</label>
+        </div>
+        <div class="saml-sub" id="wst_expect_sign_section">
+          <div class="saml-field wst-presets">
+            <label title="Each box is a set of expressions in the map below: ticked when all of them are there, and ticking or unticking one writes the map. The map is the one record of what is covered.">Presets</label>
+            <span class="wst-preset"><input type="checkbox" id="wst_expect_sign_body" name="wst_expect_sign_body" onchange="return wstrust_tools.onPresetChange('wst_expect_sign_body');" /> <label for="wst_expect_sign_body" title="soap:Body itself.">Body</label></span>
+            <span class="wst-preset"><input type="checkbox" id="wst_expect_sign_timestamp" name="wst_expect_sign_timestamp" onchange="return wstrust_tools.onPresetChange('wst_expect_sign_timestamp');" /> <label for="wst_expect_sign_timestamp" title="The security header&#x27;s wsu:Timestamp (iya-sts always signs it).">Timestamp</label></span>
+            <span class="wst-preset"><input type="checkbox" id="wst_expect_sign_headers" name="wst_expect_sign_headers" onchange="return wstrust_tools.onPresetChange('wst_expect_sign_headers');" /> <label for="wst_expect_sign_headers" title="Every SOAP header block but wsse:Security.">Header</label></span>
+          </div>
+          <div class="saml-field">
+            <label class="saml-has-copy" for="wst_expect_sign_response_elements" title="Each element these expressions select in the answer must be covered by a Reference of the verified message signature (iya-sts: wstrustSignResponseElements; it signs the Body when its map is empty, and always the Timestamp). One XPath expression per line, in the iya-sts subset: /, //, *, a name, prefix:local, |, and predicates local-name()=&#x27;…&#x27;, namespace-uri()=&#x27;…&#x27; and @attr joined by &#x27;and&#x27;, any of them inside one not(…). Prefixes are fixed: soap, soap11, soap12, wsse, wsse11, wsu, wst, wst14, wst2005, wst2004, wsa, wsa2004, saml, saml11, ds, xenc, wsp.">Expected signing map <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_expect_sign_response_elements" data-xpath-target="wst_expect_sign_response_elements" title="Open the XPath builder for this map.">XPath builder…</button></label>
+            <textarea class="stored wst-map" rows="4" id="wst_expect_sign_response_elements" name="wst_expect_sign_response_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_expect_sign_response_elements');">/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body
+/soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp | /soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp</textarea>
+          </div>
+          <div class="saml-note saml-bad saml-hidden" id="wst_expect_sign_response_elements_problems"></div>
+          <div class="saml-field">
+            <label for="wst_expect_protection_order" title="iya-sts: wstrustResponseProtectionOrder. Checked only when both signing and encryption are expected.">Protection order</label>
+            <select class="stored" id="wst_expect_protection_order" name="wst_expect_protection_order">
+              <option value="any" selected="selected">Any (not checked)</option>
+              <option value="sign-then-encrypt">Sign, then encrypt (iya-sts's default)</option>
+              <option value="encrypt-then-sign">Encrypt, then sign</option>
+            </select>
+          </div>
+        </div>
+        <div class="saml-field saml-check">
+          <input class="stored" type="checkbox" id="wst_expect_encrypt_response" name="wst_expect_encrypt_response" onchange="return wstrust_tools.onExpectEncryptChange();" />
+          <label for="wst_expect_encrypt_response" title="Expect an encrypted answer (iya-sts: wstrustEncryptResponse).">Expect the response encrypted</label>
+        </div>
+        <div class="saml-sub" id="wst_expect_encrypt_section">
+          <div class="saml-field wst-presets">
+            <label title="Each box is a set of expressions in the map below: ticked when all of them are there, and ticking or unticking one writes the map. The map is the one record of what is covered.">Presets</label>
+            <span class="wst-preset"><input type="checkbox" id="wst_expect_encrypt_body" name="wst_expect_encrypt_body" onchange="return wstrust_tools.onPresetChange('wst_expect_encrypt_body');" /> <label for="wst_expect_encrypt_body" title="The Body&#x27;s content, soap:Body/*.">Body</label></span>
+            <span class="wst-preset"><input type="checkbox" id="wst_expect_encrypt_headers" name="wst_expect_encrypt_headers" onchange="return wstrust_tools.onPresetChange('wst_expect_encrypt_headers');" /> <label for="wst_expect_encrypt_headers" title="Every SOAP header block but wsse:Security.">Header</label></span>
+            <span class="wst-preset"><input type="checkbox" id="wst_expect_encrypt_signature" name="wst_expect_encrypt_signature" onchange="return wstrust_tools.onPresetChange('wst_expect_encrypt_signature');" /> <label for="wst_expect_encrypt_signature" title="The message signature, encrypted in the security header (iya-sts: wstrustEncryptSignature, sp:EncryptSignature).">Signature</label></span>
+          </div>
+          <div class="saml-field">
+            <label class="saml-has-copy" for="wst_expect_encrypt_response_elements" title="Each element these expressions select in the decrypted answer must have arrived encrypted (iya-sts: wstrustEncryptResponseElements). The Signature box is iya-sts&#x27;s wstrustEncryptSignature. One XPath expression per line, in the iya-sts subset: /, //, *, a name, prefix:local, |, and predicates local-name()=&#x27;…&#x27;, namespace-uri()=&#x27;…&#x27; and @attr joined by &#x27;and&#x27;, any of them inside one not(…). Prefixes are fixed: soap, soap11, soap12, wsse, wsse11, wsu, wst, wst14, wst2005, wst2004, wsa, wsa2004, saml, saml11, ds, xenc, wsp.">Expected encryption map <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_expect_encrypt_response_elements" data-xpath-target="wst_expect_encrypt_response_elements" title="Open the XPath builder for this map.">XPath builder…</button></label>
+            <textarea class="stored wst-map" rows="4" id="wst_expect_encrypt_response_elements" name="wst_expect_encrypt_response_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_expect_encrypt_response_elements');">/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*</textarea>
+          </div>
+          <div class="saml-note saml-bad saml-hidden" id="wst_expect_encrypt_response_elements_problems"></div>
+          <div class="saml-field saml-check">
+            <input class="stored" type="checkbox" id="wst_expect_accept_unnamed_encrypted" name="wst_expect_accept_unnamed_encrypted" />
+            <label for="wst_expect_accept_unnamed_encrypted" title="Unticked, the response page flags ciphertext the expected map does not name (the client's reading of iya-sts's wstrustAcceptEncryptedElements).">Accept encrypted elements the map does not name</label>
+          </div>
+          <div class="saml-field">
+            <label for="wst_expect_enc_data_alg" title="iya-sts: wstrustEncryptionAlgorithm (aes256-gcm by default).">Expected data encryption algorithm</label>
+            <select class="stored" id="wst_expect_enc_data_alg" name="wst_expect_enc_data_alg">
+              <option value="any" selected="selected">Any (not checked)</option>
+              <option value="http://www.w3.org/2009/xmlenc11#aes256-gcm">AES-256-GCM</option>
+              <option value="http://www.w3.org/2009/xmlenc11#aes192-gcm">AES-192-GCM</option>
+              <option value="http://www.w3.org/2009/xmlenc11#aes128-gcm">AES-128-GCM</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#aes256-cbc">AES-256-CBC</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#aes192-cbc">AES-192-CBC</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#aes128-cbc">AES-128-CBC</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#tripledes-cbc">Triple DES CBC</option>
+            </select>
+          </div>
+          <div class="saml-field">
+            <label for="wst_expect_enc_key_alg" title="iya-sts: wstrustKeyTransportAlgorithm (rsa-oaep-mgf1p by default, rsa-oaep where legacy hashes are not allowed).">Expected key transport algorithm</label>
+            <select class="stored" id="wst_expect_enc_key_alg" name="wst_expect_enc_key_alg">
+              <option value="any" selected="selected">Any (not checked)</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p">RSA-OAEP-MGF1P (iya-sts's default)</option>
+              <option value="http://www.w3.org/2009/xmlenc11#rsa-oaep">RSA-OAEP (xmlenc11)</option>
+              <option value="http://www.w3.org/2001/04/xmlenc#rsa-1_5">RSA-1_5</option>
+            </select>
+          </div>
+          <div class="saml-field">
+            <label for="wst_expect_enc_cert" title="iya-sts: wstrustEncryptionCertificate. The certificate the answer should be encrypted to. Empty: the certificate the recipient expression selects in the request, else the signing certificate (iya-sts's order).">Expected recipient certificate</label>
+            <textarea class="stored" rows="3" id="wst_expect_enc_cert" name="wst_expect_enc_cert" placeholder="(empty: the recipient expression's certificate, else the signing certificate)"></textarea>
+          </div>
+          <div class="saml-field">
+            <label class="saml-has-copy" for="wst_expect_recipient_xpath" title="iya-sts: wstrustResponseRecipientXPath. ONE expression selecting, in the request, the ds:X509Certificate or #X509v3 BinarySecurityToken the answer should be encrypted to.">Recipient expression <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_expect_recipient_xpath" data-xpath-target="wst_expect_recipient_xpath" title="Open the XPath builder for the recipient expression.">XPath builder…</button></label>
+            <input class="stored" type="text" id="wst_expect_recipient_xpath" name="wst_expect_recipient_xpath" spellcheck="false" placeholder="(empty: the signing certificate)" />
           </div>
         </div>
       </div>
@@ -434,6 +527,39 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
 
 </div>
 
+
+<!-- ===================== XPath builder (dialog) ===================== -->
+<div class="wst-xpath-dialog" id="wst_xpath_dialog" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="wst_xpath_title">
+  <div class="wst-xpath-panel">
+    <div class="wst-xpath-head">
+      <span id="wst_xpath_title">XPath builder — <span id="wst_xpath_target"></span></span>
+      <button type="button" class="saml-btn" id="wst_xpath_close" title="Close (Esc).">Close</button>
+    </div>
+    <div class="wst-xpath-body">
+      <div class="wst-xpath-left">
+        <label for="wst_xpath_sample">Sample message</label>
+        <textarea id="wst_xpath_sample" rows="7" spellcheck="false"></textarea>
+        <div class="saml-row wst-xpath-buttons">
+          <button type="button" class="saml-btn" id="wst_xpath_use_sample" title="A SOAP 1.2 WS-Trust 1.4 Issue request.">Sample request</button>
+          <button type="button" class="saml-btn" id="wst_xpath_use_request" title="The request built on this page.">Use the request just built</button>
+          <button type="button" class="saml-btn" id="wst_xpath_use_response" title="The last response shown on the response page.">Use the last response</button>
+          <button type="button" class="saml-btn" id="wst_xpath_parse" title="Draw the element tree from the sample.">Show tree</button>
+        </div>
+        <div class="wst-xpath-tree" id="wst_xpath_tree" aria-label="Elements of the sample"></div>
+      </div>
+      <div class="wst-xpath-right">
+        <label for="wst_xpath_expression">Expression</label>
+        <input type="text" id="wst_xpath_expression" spellcheck="false" />
+        <div class="saml-note" id="wst_xpath_matches" data-count=""></div>
+        <button type="button" class="saml-btn" id="wst_xpath_collect">Add to list</button>
+        <label>List</label>
+        <ul class="wst-xpath-list" id="wst_xpath_list" data-count="0"></ul>
+        <button type="button" class="saml-btn" id="wst_xpath_add">Add to field</button>
+        <div class="saml-note" id="wst_xpath_status" role="status"></div>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- ===================== Operations History ===================== -->
 <fieldset class="saml-pane" id="pane_history">

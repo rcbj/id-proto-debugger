@@ -65,9 +65,9 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 
 | Field | id | What it is | Default | Stored |
 |---|---|---|---|---|
-| Digitally sign the request | `wst_sign_request` | A WS-Security signature over the SOAP body. | Off | Yes |
-| Also sign the Timestamp | `wst_sign_timestamp` | Adds the timestamp to the signed references. | On, once signing is open | Yes |
-| Also sign the SOAP headers (WS-Addressing) | `wst_sign_headers` | Adds every SOAP header block but `wsse:Security` to the signed references, each by a `wsu:Id` given to it. On iya-sts, what an application whose `wstrustSignRequest` map names the Header requires. | Off | Yes |
+| Digitally sign the request | `wst_sign_request` | A WS-Security signature over what the **signing map** selects. Putting the map to use (a box ticked, the builder's list added, a value typed into an empty map) turns it on; see [The message-protection maps](#the-message-protection-maps). | Off | Yes |
+| Body, Timestamp, Header | `wst_sign_body`, `wst_sign_timestamp`, `wst_sign_headers` | Preset boxes over the signing map: `soap:Body`, the security header's `wsu:Timestamp`, and every header block but `wsse:Security`. Each is ticked when its expressions are all in the map. Replaced the old **Also sign the Timestamp** and **Also sign the SOAP headers** boxes, whose stored values are migrated into the map. | Body and Timestamp | The boxes are not stored; the map is |
+| Signing map | `wst_sign_request_elements` | One XPath expression a line (iya-sts: `wstrustSignRequestElements`). Every element selected is a `ds:Reference`, by its `wsu:Id` (or `ID`/`Id`), given one where it has none. The Body is referenced first and the Timestamp second, as before; an element selected twice is one Reference. **XPath builder** opens the builder for this map. | `soap:Body` and the Timestamp, for SOAP 1.1 and 1.2 | Yes |
 | Signature Algorithm | `wst_sig_alg` | RSA-SHA256, RSA-SHA1, RSA-SHA384, RSA-SHA512, ECDSA-SHA256, ECDSA-SHA384, ECDSA-SHA512 (RFC 4051; the signature is r and s, each the curve's size), and EdDSA Ed25519 and Ed448 (RFC 9231). On load, the same draft post-quantum group as the SAML page is appended. | RSA-SHA256 | Yes |
 | Key Size | `wst_key_bits` | RSA modulus for **Generate Keys**. | 2048. Also 3072 and 4096. | Yes |
 | Generate Keys | | RSA pair and a self-signed certificate. With an ECDSA method, a P-256, P-384 or P-521 pair (the hash's size); with EdDSA Ed25519, an Ed25519 pair. Ed448 is not generated, because the certificate writer has no Ed448; load one instead. With a post-quantum **Signature Algorithm**, a PKCS#8 key and a self-signed ML-DSA or SLH-DSA certificate (RFC 9881, RFC 9909); HSS/LMS stays hex. | | |
@@ -79,16 +79,138 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 | Load certificate file | `wst_sp_cert_file` | A `.pem`, `.crt` or `.cer` file, PEM or DER: RSA, EC, EdDSA, ML-DSA or SLH-DSA. The status names the first certificate's key. | | Not stored |
 | Import PKCS#12 | `wst_sp_p12`, `wst_sp_p12_password` | A `.p12` or `.pfx` read in the browser: PBES2 (AES) and the legacy 3DES and RC2 schemes, BER or DER, holding an RSA, EC, EdDSA, ML-DSA, SLH-DSA or ML-KEM key. A post-quantum key is kept in its own PKCS#8 form. Fills **Private Key** with the key and **Certificate** with the certificate that carries its public half, then the rest of the file's chain. | | The password is never stored |
 | Save this key pair in browser localStorage | `wst_save_keypair` | The response page uses the private key to decrypt an encrypted token. The STS certificate in **Encryption Certificate** is left in storage either way. | On | The preference itself is stored |
-| Encrypt the request body | `wst_encrypt_request` | XML Encryption of the RST, in the browser, after the signature, to **Encryption Certificate**. On iya-sts that is the application's WS-Trust decryption certificate, or the realm's `KeyDescriptor use="encryption"` when the application has none. `GET /sts/cert` is the signing certificate. Requiring the element is the application's `wstrustEncryptRequest` map. `wstrustAcceptEncryptedElements` stays false unless ciphertext the map does not name must also be opened. | Off | Yes |
+| Encrypt the request | `wst_encrypt_request` | XML Encryption of what the **encryption map** selects, in the browser, after the signature, to **Encryption Certificate**. On iya-sts that is the application's WS-Trust decryption certificate, or the realm's `KeyDescriptor use="encryption"` when the application has none. `GET /sts/cert` is the signing certificate. Requiring the elements is the application's `wstrustEncryptRequestElements` map. `wstrustAcceptEncryptedElements` stays false unless ciphertext the map does not name must also be opened. Putting the map to use turns this on. | Off | Yes |
 | Encryption Certificate | `wst_enc_cert` | Certificate the session key is wrapped to, PEM or bare base64 DER. An EC certificate (P-256, P-384, P-521) is agreed with by ECDH-ES (XML Encryption 1.1): an ephemeral key, ConcatKDF with SHA-256, and AES-256 key wrap, whatever **Key Transport Algorithm** says. An ML-KEM key (RFC 9935 certificate, `PUBLIC KEY` PEM, or hex) is encapsulated to with HKDF instead, whatever **Key Transport Algorithm** says. On iya-sts, the application's WS-Trust decryption certificate, or the realm `KeyDescriptor use="encryption"` when the application has none. | Empty | Yes. Not covered by the save-keypair checkbox. |
 | Load certificate file | `wst_enc_cert_file` | A `.pem`, `.crt` or `.cer` file, PEM or DER, into **Encryption Certificate**. | | Not stored |
-| Encrypted Type | `wst_enc_type` | Element (the whole RST) or Content. | Element | Yes |
-| Also encrypt the SOAP headers (WS-Addressing) | `wst_encrypt_headers` | Every SOAP header block but `wsse:Security`, after the signature, each as a WS-Security 1.1 `wsse11:EncryptedHeader` holding an Element `EncryptedData` with its own `EncryptedKey`, to **Encryption Certificate**. On iya-sts, what an application whose `wstrustEncryptRequest` map names the Header requires. | Off | Yes |
+| Encrypted Type | `wst_enc_type` | For an element the map selects inside the Body (other than the Body itself): Element (the whole element) or Content (its children, the element kept). The Body preset selects the RST, so Element encrypts the whole RST, as before. `soap:Body` itself is always encrypted as its content, and a header block is always a `wsse11:EncryptedHeader` holding an Element `EncryptedData`. | Element | Yes |
+| Body, Header | `wst_encrypt_body`, `wst_encrypt_headers` | Preset boxes over the encryption map: the Body's content (`soap:Body/*`) and every header block but `wsse:Security`. Header replaced the old **Also encrypt the SOAP headers** box, whose stored value is migrated into the map. | Body | The boxes are not stored; the map is |
+| Encryption map | `wst_encrypt_request_elements` | One XPath expression a line (iya-sts: `wstrustEncryptRequestElements`). Each element selected is encrypted, deepest first, each with its own `EncryptedKey` to **Encryption Certificate**: `soap:Body` as its content, a header block as a `wsse11:EncryptedHeader` with a `wsu:Id` of `eh-<n>-<hex>`, any other element as **Encrypted Type** says. The security header's `ds:Signature` may be selected (an encrypted signature). A map that selects nothing refuses the build. | The Body's content, for SOAP 1.1 and 1.2 | Yes |
 | Canonicalization | `wst_enc_c14n` | | None (serialize as-is). Also exclusive and inclusive C14N 1.0. | Yes |
 | Data Encryption Algorithm | `wst_enc_data_alg` | AES-GCM and AES-CBC at 256, 192 and 128, and Triple DES CBC. | AES-256-GCM | Yes |
 | Key Transport Algorithm | `wst_enc_key_alg` | RSA-OAEP (XML Encryption 1.1), RSA-OAEP-MGF1P, RSA-1_5. | RSA-OAEP (xmlenc11) | Yes |
 | Key Transport Digest | `wst_enc_digest` | | SHA-256 | Yes |
 | MGF | `wst_enc_mgf` | | MGF1 with SHA-256 | Yes |
+
+## The message-protection maps
+
+The request maps (what this page signs and encrypts) and the expected
+response maps (what the response page checks) are the ones the iya-sts
+console has under **Protocols → WS-Trust** for an application, with
+the same presets, the same expression subset and the same box
+behaviour, so a map copied from the console means the same here.
+
+**The expression subset.** An absolute location path (`/` or `//`
+steps) of names, `*`, and predicates on `local-name()`,
+`namespace-uri()` and `@attr` / `@attr='v'`, joined by `and`, with one
+level of `not(…)`; several paths joined by `|`. A prefix is one of the
+fixed table below and never the document's own, so a message that
+binds `wst:` to another namespace cannot offer a decoy. An unknown
+prefix, an attribute or `text()` step, a relative path, a numeric
+predicate and an unclosed bracket are refused, and the reason is shown
+under the map. An expression that matches nothing is reported on the
+status line and the rest of the map still applies. The security header
+itself, and the Envelope, are refused: `wsse:Security` holds the
+signature and the keys and is never signed or encrypted whole (the
+`wsu:Timestamp` and `ds:Signature` inside it may be selected). At most
+256 elements may be selected.
+
+| Prefix | Namespace |
+|---|---|
+| `soap`, `soap11` | `http://schemas.xmlsoap.org/soap/envelope/` |
+| `soap12` | `http://www.w3.org/2003/05/soap-envelope` |
+| `wsse` | `http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd` |
+| `wsse11` | `http://docs.oasis-open.org/wss/oasis-wss-wssecurity-secext-1.1.xsd` |
+| `wsu` | `http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd` |
+| `wst`, `wst14`, `wst2005`, `wst2004` | WS-Trust 1.3, 1.4, February 2005 and 2004 |
+| `wsa`, `wsa2004` | WS-Addressing 1.0 and the August 2004 submission |
+| `saml`, `saml11` | SAML 2.0 and 1.1 assertions |
+| `ds`, `xenc`, `wsp` | XML Signature, XML Encryption, WS-Policy |
+
+**The presets.** Each box is a set of expressions, for SOAP 1.1 and
+SOAP 1.2 joined by `|`:
+
+| Preset | Expression (SOAP 1.2 half) |
+|---|---|
+| Body (signing) | `/soap12:Envelope/soap12:Body` |
+| Body (encryption) | `/soap12:Envelope/soap12:Body/*` |
+| Header | `/soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='<wsse>')]` |
+| Timestamp | `/soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp` |
+| Signature (expected encryption only) | `/soap12:Envelope/soap12:Header/wsse:Security/ds:Signature` |
+
+**Ticking and unticking.** A tick sets the map to the presets ticked
+and remembers what it held; unticking the last box of the map gives
+those expressions back. With nothing remembered, unticking takes out
+only that preset's expressions. Typing in the map ticks and unticks
+the boxes to match (compared after trimming). A map put to use turns
+its switch on, and the map given back or emptied turns it back to
+what it was; a switch set by hand is left as it is. The memory lasts
+while the page is open, as on the console.
+
+| Control | Map | Expressions |
+|---|---|---|
+| `wst_sign_body` | `wst_sign_request_elements` | Body (signing) |
+| `wst_sign_timestamp` | `wst_sign_request_elements` | Timestamp |
+| `wst_sign_headers` | `wst_sign_request_elements` | Header |
+| `wst_encrypt_body` | `wst_encrypt_request_elements` | Body (encryption) |
+| `wst_encrypt_headers` | `wst_encrypt_request_elements` | Header |
+| `wst_expect_sign_body` | `wst_expect_sign_response_elements` | Body (signing) |
+| `wst_expect_sign_timestamp` | `wst_expect_sign_response_elements` | Timestamp |
+| `wst_expect_sign_headers` | `wst_expect_sign_response_elements` | Header |
+| `wst_expect_encrypt_body` | `wst_expect_encrypt_response_elements` | Body (encryption) |
+| `wst_expect_encrypt_headers` | `wst_expect_encrypt_response_elements` | Header |
+| `wst_expect_encrypt_signature` | `wst_expect_encrypt_response_elements` | Signature |
+
+**Settings stored before the maps** (`wstrust_wst_sign_timestamp`,
+`wstrust_wst_sign_headers`, `wstrust_wst_encrypt_headers`) are read
+once, into maps that sign and encrypt what those boxes did, and
+removed. A page nobody has changed builds the same request as before.
+
+## Response Protection (expected)
+
+What the response is expected to carry, checked on the response page
+in **Protection Checks**. A mismatch is reported and never stops
+**Decrypt** or anything shown. The settings are snapshotted with each
+exchange.
+
+| Field | id | What it is (iya-sts) | Default | Stored |
+|---|---|---|---|---|
+| Expect the response signed | `wst_expect_sign_response` | `wstrustSignResponse`. | Off | Yes |
+| Expected signing map | `wst_expect_sign_response_elements` | `wstrustSignResponseElements`. Each element selected in the response (after **Decrypt**, in the decrypted response) must be covered by a Reference of the verified message signature. Boxes `wst_expect_sign_body`, `wst_expect_sign_timestamp`, `wst_expect_sign_headers`. | Body and Timestamp | Yes |
+| Protection order | `wst_expect_protection_order` | `wstrustResponseProtectionOrder`: Any, sign-then-encrypt or encrypt-then-sign. Checked only when both are expected. | Any | Yes |
+| Expect the response encrypted | `wst_expect_encrypt_response` | `wstrustEncryptResponse`. | Off | Yes |
+| Expected encryption map | `wst_expect_encrypt_response_elements` | `wstrustEncryptResponseElements`. Each element selected in the decrypted response must have arrived encrypted. Boxes `wst_expect_encrypt_body`, `wst_expect_encrypt_headers`, `wst_expect_encrypt_signature` (the message signature encrypted). | The Body's content | Yes |
+| Accept encrypted elements the map does not name | `wst_expect_accept_unnamed_encrypted` | The client's reading of `wstrustAcceptEncryptedElements`: unticked, ciphertext the map does not name is flagged. | Off | Yes |
+| Expected data encryption algorithm | `wst_expect_enc_data_alg` | `wstrustEncryptionAlgorithm`, or Any. | Any | Yes |
+| Expected key transport algorithm | `wst_expect_enc_key_alg` | `wstrustKeyTransportAlgorithm`, or Any. | Any | Yes |
+| Expected recipient certificate | `wst_expect_enc_cert` | `wstrustEncryptionCertificate`: every `EncryptedKey` must name it (an inline certificate, a ThumbprintSHA1, or issuer and serial). | Empty | Yes |
+| Recipient expression | `wst_expect_recipient_xpath` | `wstrustResponseRecipientXPath`: ONE expression selecting, in the request sent, the `ds:X509Certificate` or `#X509v3` `BinarySecurityToken` the response should be encrypted to. Used when **Expected recipient certificate** is empty; with neither, the signing certificate (`wst_sp_cert`). | Empty | Yes |
+
+## The XPath builder
+
+Each map, and the recipient expression, has an **XPath builder**
+button (`wst_xpath_open_<field>`) that opens one dialog for that
+field. The sample defaults to a SOAP 1.2 WS-Trust 1.4 Issue request;
+**Use the request just built** and **Use the last response** load
+those instead. **Show tree** draws the sample's elements; clicking one
+writes its expression in the subset and shows how many elements it
+matches in the sample. **Add to list** collects expressions (each once,
+refused ones not added) and **Add to field** adds the list to the
+field, skipping any already there, or, for the recipient expression,
+sets it when the list holds exactly one. Nothing in the dialog is sent
+anywhere. Escape or **Close** closes it. It fits a 1280x800 window,
+and the tree scrolls inside it.
+
+| Element | id |
+|---|---|
+| Dialog (`data-field` names the field) | `wst_xpath_dialog` |
+| Title, target field | `wst_xpath_title`, `wst_xpath_target` |
+| Close | `wst_xpath_close` |
+| Sample | `wst_xpath_sample` |
+| Sample request, the request just built, the last response, Show tree | `wst_xpath_use_sample`, `wst_xpath_use_request`, `wst_xpath_use_response`, `wst_xpath_parse` |
+| Tree; each node | `wst_xpath_tree`; `wst_xpath_node_<n>` with `data-xpath-node="<n>"` and `data-xpath-name="<prefix:name>"` |
+| Expression, match count (`data-count`) | `wst_xpath_expression`, `wst_xpath_matches` |
+| Add to list, the list (`data-count`), each row and its Remove | `wst_xpath_collect`, `wst_xpath_list`, `wst_xpath_list_item_<i>`, `wst_xpath_list_remove_<i>` |
+| Add to field, status | `wst_xpath_add`, `wst_xpath_status` |
 
 ## WS-Addressing
 
@@ -139,6 +261,7 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 | Import PKCS#12 | `wst_dec_p12`, `wst_dec_p12_password` | Puts a PKCS#12's private key in **Decryption Key**, in the browser: RSA, EC or ML-KEM. | The password is never stored |
 | Decrypt | | Opens every `xenc:EncryptedData` in the response (the Body, an encrypted header or signature, an `EncryptedAssertion`), each key found in the element or the response `wsse:Security` header, and puts each plaintext back where it stood. Then shows the decrypted response, the issued token alone, and verifies the message signature again. | |
 | Decrypt status | `wst_dec_status` | | Not stored |
+| Protection Checks | `wst_protection_checks` | Each expectation of [Response Protection (expected)](#response-protection-expected) against the response: signed, each expected signed element covered, encrypted, each expected encrypted element arrived encrypted, nothing else encrypted, the algorithms, the recipient of each `EncryptedKey`, and the protection order. A row that cannot be decided before **Decrypt** says so. Redrawn after **Decrypt** and with each verification. A mismatch is shown and never blocks decryption or display. | Not stored |
 
 ## Operations history
 

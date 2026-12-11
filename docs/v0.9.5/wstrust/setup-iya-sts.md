@@ -132,7 +132,8 @@ the page does not fetch the missing intermediates.
 
 ## An encrypted request
 
-**Encrypt the request body** replaces the RST with `xenc:EncryptedData`
+**Encrypt the request**, with the encryption map's default **Body**
+box, replaces the RST with `xenc:EncryptedData`
 addressed to **Encryption Certificate**. On iya-sts paste the
 application's WS-Trust decryption certificate. Issue one with
 `POST /admin-api/applications/issue-wstrust-decryption-key`
