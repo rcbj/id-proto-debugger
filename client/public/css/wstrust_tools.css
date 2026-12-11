@@ -127,3 +127,25 @@ textarea.wst-map,
   font-size: 0.8em;
   word-break: break-all;
 }
+
+/* The "XPath builder…" button beside each map's label: one of the
+   label's copy buttons (saml-copy), kept on the label's line. */
+.wst-xpath-open-btn {
+  margin-left: 0.5em;
+  white-space: nowrap;
+}
+
+/* The builder's element tree lists: named so the page's own stylesheet
+   defines every wst- class it draws (tests/navigation.js); the indent is
+   .wst-xpath-tree ul's, above. */
+.wst-xpath-tree-list {
+  list-style: none;
+}
+
+/* The response page's Protection Checks table (saml-table supplies the
+   borders): the expression column wraps rather than widening the page. */
+.wst-protection-table {
+  width: 100%;
+  table-layout: auto;
+  word-break: break-word;
+}
