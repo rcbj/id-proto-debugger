@@ -64,6 +64,8 @@ var bunyan = require("bunyan");
 var xd = require("./xmldsig");
 var sm = require("./saml_message");
 var wv = require("./wss_verify"); // a verifier for any key family (#639)
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'saml_response_decoder',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -85,7 +87,7 @@ var lastSummary = null;
 // The serialized <xenc:EncryptedData> (or its enclosing element, when the
 // wrapped key is a sibling) currently on offer to the Decryption pane.
 var lastEncryptedXml = '';
-// The signer certificate this page last showed, handed to saml_cert.html.
+// The signer certificate this page last showed, for the certificate dialog.
 var lastSignerCertB64 = '';
 // Assertions recovered from ciphertext, keyed by their own id and held AS
 // DECRYPTED. See the header: an assertion's signature is checked against these
@@ -493,8 +495,8 @@ function renderDetails(summary) {
     }
   }
   if (lastSignerCertB64) {
-    html += '<p class="saml-note"><a href="/saml_cert.html?from=' +
-      'saml_response_decoder.html" onclick="return ' +
+    html += '<p class="saml-note"><a href="#" role="button" ' +
+      'onclick="return ' +
       'saml_response_decoder.viewSignerCert();">View the signing certificate ' +
       '&rarr;</a></p>';
   }
@@ -1017,8 +1019,8 @@ function validateSignatures() {
   return false;
 }
 
-// Hand the signer certificate to the shared certificate-details page. The same
-// localStorage key every other page in this family uses.
+// Show the signer certificate in the certificate dialog (cert_viewer.js) over
+// this page, as every other page in this family does.
 function viewSignerCert() {
   log.debug("Entering viewSignerCert().");
   var cert = lastSignerCertB64 || val('srd_signer_cert').trim();
@@ -1027,14 +1029,7 @@ function viewSignerCert() {
     log.debug("Leaving viewSignerCert(). None.");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view', cert);
-  } catch (e) {
-    // Storage refused. The certificate-details page opens with whatever it
-    // had; better than not opening at all, and the field here still holds it.
-    log.error('viewSignerCert: could not stash the certificate: ' + e.message);
-  }
-  window.open('/saml_cert.html?from=saml_response_decoder.html', '_blank');
+  certViewer.show(cert);
   log.debug("Leaving viewSignerCert().");
   return false;
 }

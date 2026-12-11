@@ -1135,25 +1135,22 @@ async function theValidityFieldsArePickers(driver) {
 }
 
 // ---------------------------------------------------------------------------
-// 2f. "View certificate details" opens a page that can read what this one
+// 2f. "View certificate details" opens a dialog that can read what this page
 //     issues — ALL of it, not the RSA quarter of it.
 //
-// That button hands the PEM to saml_cert.html through localStorage and opens
-// it in a second tab. Until 2026-08-18 that page parsed with node-forge, whose
-// certificateFromPem() reads the SubjectPublicKeyInfo eagerly and knows one
-// algorithm, so every EC and every Ed25519 certificate — which is every
+// That button used to hand the PEM to saml_cert.html through localStorage and
+// open it in a second tab. Until 2026-08-18 that page parsed with node-forge,
+// whose certificateFromPem() reads the SubjectPublicKeyInfo eagerly and knows
+// one algorithm, so every EC and every Ed25519 certificate — which is every
 // certificate this page issues except the RSA ones — arrived at
 //
 //     Parse error: Cannot read public key. OID is not RSA.
 //
-// a message about a public key, on a page that had not got as far as the
-// subject. It parses with x509.js now, which is the module the certificate was
-// issued with.
-//
-// Neither module's own tests could see this: pki_x509.js never opens a
-// browser, and this file never left the PKI page. So the assertion is made
-// where the defect was — through the button, in the tab it opens, once per key
-// algorithm.
+// It parses with x509.js now, and since 2026-12-11 it is cert_viewer.js's
+// DIALOG over this page rather than a tab: every field of RFC 5280 section
+// 4.1, in a Fields tab and a PEM tab, closed with Esc, the X or Close. So the
+// assertion is made where a person looks — through the button, in the dialog
+// it opens, once per key algorithm — and that no tab was opened at all.
 // ---------------------------------------------------------------------------
 async function theDetailsPageReadsEveryKeyAlgorithm(driver) {
   log.debug("Entering theDetailsPageReadsEveryKeyAlgorithm().");
@@ -1182,7 +1179,6 @@ async function theDetailsPageReadsEveryKeyAlgorithm(driver) {
       key: /^RSA 2048-bit$/ }
   ];
 
-  const main = await driver.getWindowHandle();
   for (const item of CASES) {
     await issueThrough(driver, { profile: "root-ca", keyAlg: item.keyAlg,
       sigAlg: item.sigAlg, cn: item.cn });
@@ -1204,75 +1200,71 @@ async function theDetailsPageReadsEveryKeyAlgorithm(driver) {
 
     const before = await driver.getAllWindowHandles();
     await click(driver, "pki_view_cert");
+    // The dialog draws at once and parses asynchronously, so this waits for
+    // CONTENT — the Fields tab's tables — per tests/wait_for.js.
     await driver.wait(async function () {
-      return (await driver.getAllWindowHandles()).length > before.length;
-    }, CRYPTO_WAIT, "View certificate details opened no tab for " + item.cn);
-    const opened = (await driver.getAllWindowHandles()).filter(function (h) {
-      return before.indexOf(h) < 0;
-    })[0];
-    await driver.switchTo().window(opened);
-    try {
-      await waitVisible(driver, By.id("saml_cert_input"));
-      // The page parses on load, so this waits for CONTENT rather than for
-      // the element — per tests/wait_for.js.
-      let status = "";
-      await driver.wait(async function () {
-        status = await valueOf(driver, "saml_cert_status");
-        return !!(status && status.trim());
-      }, CRYPTO_WAIT, "the details page never said whether it parsed " +
-        item.cn);
-      assert.ok(/^Parsed/.test(status),
-        "the certificate details page could not read a " + item.keyAlg +
-        " certificate: " + JSON.stringify(status) + ". It is handed the PEM " +
-        "this page issued, so a parser that knows one public-key algorithm " +
-        "fails here on every certificate but the RSA ones — and says so in a " +
-        "message about a key, before it has shown the subject.");
+      return driver.executeScript(
+        "return !!document.querySelector('.certview " +
+        "[data-tab=\"fields\"].certview-panel table');");
+    }, CRYPTO_WAIT, "View certificate details drew no fields for " +
+      item.cn);
+    assert.strictEqual((await driver.getAllWindowHandles()).length,
+      before.length, "View certificate details opened a tab; it is a " +
+      "dialog over this page.");
 
-      const rows = await driver.executeScript(
-        "var t = document.getElementById('saml_cert_table');" +
-        "if (!t) { return null; }" +
-        "var out = {};" +
-        "Array.prototype.forEach.call(t.querySelectorAll('tr')," +
-        "  function (r) { out[r.cells[0].textContent] =" +
-        "    r.cells[1].textContent; });" +
-        "return out;");
-      assert.ok(rows, "the details page printed no table for " + item.cn);
-      assert.ok(rows.Subject && rows.Subject.indexOf(item.cn) >= 0,
-        "the details page is showing " + JSON.stringify(rows.Subject) +
-        " rather than the certificate that was selected (" + item.cn + ")");
-      assert.ok(item.key.test(rows["Public Key"] || ""),
-        "the details page describes the public key of a " + item.keyAlg +
-        " certificate as " + JSON.stringify(rows["Public Key"]) + ". The " +
-        "algorithm is in the SubjectPublicKeyInfo, so this is readable " +
-        "without importing the key.");
-      assert.ok((rows["SHA-256 Fingerprint"] || "").indexOf(":") > 0,
-        "the details page shows no SHA-256 fingerprint for " + item.cn +
-        ": " + JSON.stringify(rows["SHA-256 Fingerprint"]));
-      assert.ok(Object.keys(rows).filter(function (k) {
-        return k.indexOf("Extension") === 0;
-      }).length >= 3,
-        "a root CA has basicConstraints, keyUsage and two key identifiers; " +
-        "the details page listed " + Object.keys(rows).filter(function (k) {
-          return k.indexOf("Extension") === 0;
-        }).length + " extension(s)");
+    const shown = await driver.executeScript(
+      "var p = document.querySelector('.certview " +
+      "[data-tab=\"fields\"].certview-panel');" +
+      "var out = { rows: {}, extensions: 0, error: null };" +
+      "var bad = p.querySelector('.certview-bad');" +
+      "if (bad && !p.querySelector('table')) { out.error = bad.textContent; }" +
+      "Array.prototype.forEach.call(p.querySelectorAll(" +
+      "  ':scope > table > tbody > tr'), function (r) {" +
+      "  out.rows[r.cells[0].textContent] = r.cells[1].textContent; });" +
+      "var ext = p.querySelectorAll(':scope > table')[1];" +
+      "out.extensions = ext ? ext.querySelectorAll('tbody > tr').length : 0;" +
+      "out.heading = document.querySelector('.certview h2').textContent;" +
+      "var kd = p.querySelector('.certview-keydesc');" +
+      "out.key = kd ? kd.textContent : '';" +
+      "return out;");
+    assert.strictEqual(shown.error, null,
+      "the certificate dialog could not read a " + item.keyAlg +
+      " certificate: " + shown.error + ". It is handed the PEM this page " +
+      "issued, so a parser that knows one public-key algorithm fails here " +
+      "on every certificate but the RSA ones.");
+    const rows = shown.rows;
+    assert.ok(rows.Subject && rows.Subject.indexOf(item.cn) >= 0,
+      "the dialog is showing " + JSON.stringify(rows.Subject) +
+      " rather than the certificate that was selected (" + item.cn + ")");
+    assert.ok(shown.heading.indexOf(item.cn) === 0,
+      "the dialog's heading is " + JSON.stringify(shown.heading));
+    assert.ok(item.key.test(shown.key),
+      "the dialog describes the public key of a " + item.keyAlg +
+      " certificate as " + JSON.stringify(shown.key) +
+      ". The algorithm is in the SubjectPublicKeyInfo, so this is " +
+      "readable without importing the key.");
+    assert.ok((rows["SHA-256 Fingerprint"] || "").indexOf(":") > 0,
+      "the dialog shows no SHA-256 fingerprint for " + item.cn + ": " +
+      JSON.stringify(rows["SHA-256 Fingerprint"]));
+    assert.ok(shown.extensions >= 3,
+      "a root CA has basicConstraints, keyUsage and two key identifiers; " +
+      "the dialog listed " + shown.extensions + " extension(s)");
 
-      // And the way back. saml_cert.html is reached from ten pages and reads
-      // ?from= to label its return link; a caller missing from that map
-      // leaves the reader on a page with no way back to where they were.
-      const back = await driver.executeScript(
-        "var a = document.getElementById('return_link');" +
-        "return a ? { href: a.getAttribute('href')," +
-        "             text: (a.textContent || '').trim() } : null;");
-      assert.ok(back && back.href === "/pki.html",
-        "the details page's return link points at " +
-        JSON.stringify(back && back.href) + " rather than back at the PKI " +
-        "page it was opened from");
-      assert.ok(/Certificate Authority/.test(back.text),
-        "the return link reads " + JSON.stringify(back && back.text));
-    } finally {
-      await driver.close();
-      await driver.switchTo().window(main);
-    }
+    // The PEM tab holds the certificate once, and the dialog closes back to
+    // this page with Esc.
+    const pem = await driver.executeScript(
+      "document.querySelector('.certview-tab[data-tab=\"pem\"]').click();" +
+      "var t = document.querySelector('.certview textarea.certview-pem');" +
+      "return t && t.offsetParent ? t.value : null;");
+    assert.ok(pem && /^-----BEGIN CERTIFICATE-----/.test(pem),
+      "the PEM tab shows no certificate for " + item.cn);
+    await driver.executeScript(
+      "document.dispatchEvent(new KeyboardEvent('keydown', " +
+      "{ key: 'Escape', bubbles: true }));");
+    await driver.wait(async function () {
+      return driver.executeScript(
+        "return !document.querySelector('.certview');");
+    }, waitTime, "Esc did not close the certificate dialog");
   }
 
   await driver.executeScript("window.localStorage.clear();");

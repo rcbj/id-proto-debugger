@@ -263,7 +263,15 @@ function signingMaterial(keyText, pubText, spec, password) {
 // an STS can register (iya-sts's samlSigningCertificate takes an ML-DSA or
 // SLH-DSA certificate). `x509` is client/src/x509.js, handed in so the pages
 // that already load it pay nothing and this module stays small.
-async function generateWithCertificate(spec, x509, subject) {
+//
+// `profile` is the x509.js certificate profile for what the PAGE uses the key
+// for, which is the caller's to say: a SAML SP, a WS-Federation RP and a
+// WS-Trust requestor hold one pair that signs AND is encrypted to
+// ('sign-encrypt'), an assertion issuer only signs ('digital-signature').
+// The key's family then trims it — an ML-DSA or SLH-DSA key can carry no
+// keyEncipherment, so on these keys both come out as signing usages — which
+// is exactly what the PKI page does with the same profile.
+async function generateWithCertificate(spec, x509, subject, profile) {
   log.debug("Entering generateWithCertificate(). alg=" + spec.alg);
   var pair = await pqx.generateKeyPair(spec.alg);
   var privatePem = pqx.privatePem(spec.alg, pair.priv);
@@ -272,7 +280,7 @@ async function generateWithCertificate(spec, x509, subject) {
     publicPem: pqx.publicPem(spec.alg, pair.pub),
     privatePem: privatePem,
     signatureAlg: String(spec.alg).toLowerCase(),
-    profile: 'digital-signature'
+    profile: profile || 'digital-signature'
   });
   log.debug("Leaving generateWithCertificate().");
   return { privatePem: privatePem, certPem: certPem, priv: pair.priv,
