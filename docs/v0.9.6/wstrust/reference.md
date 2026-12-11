@@ -140,6 +140,8 @@ the realm requires. See [setup-iya-sts.md](setup-iya-sts.md).
 ## Operations history
 
 Every call is listed, newest first: time, version, operation, username,
-and a result of Failure, Sent, or Success. **Clear History** drops the
+and a result of Failure, Sent, or Success. A response whose SOAP body
+the STS encrypted is a Success: the token or status is inside the
+encryption, and **Decrypt** shows it. **Clear History** drops the
 log. The log is `wstrust_operation_history` in `localStorage`. It holds
 no password and no private key.
