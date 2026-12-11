@@ -592,7 +592,8 @@ async function ipHosts() {
       root: root });
     const leaf = new nodeCrypto.X509Certificate(id.leafPem);
     const san = leaf.subjectAltName || "";
-    ok(new RegExp("^IP Address:" + one[1].replace(/\./g, "\\.") + "$", "i")
+    ok(new RegExp("^IP Address:" +
+       one[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i")
        .test(san), one[0] + ": the SAN must be one iPAddress and no " +
        "dNSName; node read " + JSON.stringify(san));
     eq(id.ipAddress, one[0].replace(/^\[|\]$/g, ""),
