@@ -47,7 +47,7 @@ It deliberately holds only what is **cross-cutting**: the overview, the componen
 | **dynamic client registration and the token pages** — the collapsed registration pane on `oauth2_oidc_1.html`, plus token detail, introspection, UserInfo, JWKS, and the logout status page. The Device Authorization Endpoint row stays hidden until discovery advertises it | `docs/v0.9.6/oauth2-oidc/dynamic-client-registration.md`, `docs/v0.9.6/oauth2-oidc/related-tools.md` |
 | **the user guide to the SAML workflow** — `docs/v0.9.6/saml/` (protocol, every field, tutorials with screenshots from `tests/saml_wstrust_user_guide.js`, which is not in the ordinary suite). `saml_request.html` and `saml_response.html`. Placeholders are Keycloak-shaped; iya-sts metadata is a different URL. SAML 1.1 stays in its own note. `docs/v0.9.6/saml.md` points here | `docs/v0.9.6/saml/index.md` |
 | **the SAML Assertion Tool** — `saml_tools.html`. Private keys on this page are persisted, and there is no save-keypair checkbox | `docs/v0.9.6/saml-assertion.md` |
-| **the SAML decoders and the certificate page** — `saml_authnrequest.html`, `saml_response_decoder.html`, `saml_cert.html`. Nothing pasted into them is stored | `docs/v0.9.6/saml-decoders.md` |
+| **the SAML decoders and the certificate page** — `saml_authnrequest.html`, `saml_response_decoder.html`, `saml_cert.html`. Nothing pasted into them is stored. Every *View certificate* link opens `client/src/cert_viewer.js`'s DIALOG over its own page (Fields and PEM tabs); `saml_cert.html` is the same two tabs for a pasted certificate | `docs/v0.9.6/saml-decoders.md` |
 | **the user guide to WS-Trust** — `docs/v0.9.6/wstrust/` (protocol, every field, tutorials). `wstrust_tools.html` and `wstrust_response.html`. An empty STS URL is filled with `https://localhost:8081/sts`. The pictures are taken by the same job as the SAML guide. `docs/v0.9.6/wstrust.md` points here | `docs/v0.9.6/wstrust/index.md` |
 | **the user guide to GNAP** — `gnap.html`, for somebody using the debugger as a GNAP (RFC 9635) client instance. iya-sts answers GNAP at `https://localhost:8081/gnap`, which is the page's default; **Send** stays **through the API** until the user changes it, including on the static sites, where there is no api | `docs/v0.9.6/gnap-guide.md` |
 | **the user guide to the XACML editor** — `xacml.html`. Every decision is made in the page's own JavaScript: no api, no PDP, no PEP container is involved, and the page ships to the static sites. A disabled policy takes part in no decision: **Try a decision** refuses it by name, and no reference finds it (#442) | `docs/v0.9.6/xacml-guide.md` |
@@ -251,7 +251,7 @@ else in the stack trusts.
 **It is a THREE-CERTIFICATE HIERARCHY, and which file you trust is the point.**
 A Root CA, an Issuing CA beneath it, and the leaf the two services present —
 from `client/src/x509.js`'s own `root-ca`, `issuing-ca` and `tls-server`
-profiles, which are three of the fourteen the PKI page offers, used unwrapped.
+profiles, which are three of the fifteen the PKI page offers, used unwrapped.
 It was one self-signed leaf until 2026-09-01.
 
 | File | What it is |

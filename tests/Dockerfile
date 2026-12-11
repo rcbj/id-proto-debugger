@@ -127,7 +127,13 @@ COPY tests/rfc9068_engine.js tests/rp_metadata_choices_engine.js \
      tests/no_direct_webcrypto_engine.js ./
 # The SAML 1.1 peers job: the page's Shibboleth AuthnRequest profile request
 # against iya-sts, and a Shibboleth IdP when SHIBBOLETH_IDP_URL names one.
-COPY tests/saml11_peers.js ./
+# Beside it, xml_test_keypair.js: the RSA pair and bare self-signed
+# certificate the XML Signature tests sign with (saml_message_engine,
+# xmlsec_interop, saml11_peers and the two SAML decoder pages). It was
+# common/xmldsig.js's generateKeyPair() until the debugger stopped minting
+# certificates there. On this line rather than its own because this stage is
+# at the layer budget jwk_pem_encoding.js holds it to.
+COPY tests/saml11_peers.js tests/xml_test_keypair.js ./
 # Checks the scripts `run-report.js --check-scripts` cannot see: every
 # script literal, including jobs only scheduled under a non-default env.
 COPY tests/job_scripts_in_image.js ./
@@ -755,7 +761,10 @@ COPY tests/api_ldap_session.js ./
 # openssl is already installed at the top of this file for the WS-Trust schema
 # work; pki_x509.js and pki_key_formats.js assert by asking it what it reads,
 # and say so rather than skipping if it is absent.
-COPY client/src/x509.js client/src/key_material.js client/src/pki_store.js ./
+# cert_viewer.js is the certificate dialog's module; cert_viewer_fields.js
+# reads its Fields tab and x509.js's certificateFields() against OpenSSL.
+COPY client/src/x509.js client/src/key_material.js client/src/pki_store.js \
+     client/src/cert_viewer.js ./
 # The post-quantum X.509 layer, which key_material.js and x509.js both require
 # now. `common/crypto/pqc.js` is ALREADY copied further up, flat as `pqc.js`,
 # and this module requires `./pqc`, so it resolves —
@@ -765,7 +774,8 @@ COPY client/src/x509.js client/src/key_material.js client/src/pki_store.js ./
 # directory and a collision would silently make one of them the other.
 COPY client/src/pqc_x509.js ./
 COPY api/tls_probe.js ./
-COPY tests/pki_x509.js tests/pki_key_formats.js tests/api_tls_probe.js ./
+COPY tests/pki_x509.js tests/pki_key_formats.js tests/api_tls_probe.js \
+     tests/cert_viewer_fields.js ./
 # tests/openssl35.js is the post-quantum ORACLE, and it is a module rather than
 # a copy inside each test because two of them need it: the `openssl` binary in
 # this image is 3.0 and has no ML-DSA, SLH-DSA or ML-KEM, while node 24.22.1's

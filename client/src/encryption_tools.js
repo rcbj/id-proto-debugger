@@ -1181,7 +1181,9 @@ function downloadRsaKeys() {
           subject: 'CN=encryption-tools generated key',
           privatePem: privatePem,
           publicPem: publicPem,
-          desc: descriptor
+          desc: descriptor,
+          // An encryption key: data is encrypted TO it and it signs nothing.
+          profile: 'key-encipherment'
         })];
       }
       var result = await keyMaterial.exportKeyPair({

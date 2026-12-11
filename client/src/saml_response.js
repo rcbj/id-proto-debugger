@@ -85,12 +85,14 @@ var edge = require("./edge_landing"); // the static landings' hand-off contract
 // how the session a sign-in produced reaches a page that needs to know what
 // one IS. See `session_handoff.js`.
 var sessionHandoff = require("./session_handoff");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'saml_response',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
 
-// Signer certificate extracted from the response-level <Signature>; handed to
-// the certificate-details page via localStorage when "View" is clicked.
+// Signer certificate extracted from the response-level <Signature>; shown in
+// the certificate dialog (cert_viewer.js) when "View" is clicked.
 var responseSignerCertPem = '';
 
 // The last successfully-rendered SAMLResponse/LogoutResponse XML, cached in
@@ -608,7 +610,7 @@ function buildResponseDetailsTable(doc) {
 
   var certCell;
   if (certB64) {
-    certCell = '<a href="/saml_cert.html?from=saml_response.html" ' +
+    certCell = '<a href="#" role="button" ' +
         'onclick="return saml_response.viewSignerCert();">View certificate ' +
         'details &rarr;</a>' +
       '<div style="word-break:break-all; font-size:0.85em; margin-top:4px;">' +
@@ -707,13 +709,7 @@ function viewSignerCert() {
     log.debug("Leaving viewSignerCert().");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view',
-        responseSignerCertPem);
-  } catch (e) {
-    // No storage available in this context.
-  }
-  window.open('/saml_cert.html?from=saml_response.html', '_blank');
+  certViewer.show(responseSignerCertPem);
   log.debug("Leaving viewSignerCert().");
   return false;
 }

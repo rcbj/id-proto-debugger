@@ -24,7 +24,29 @@ Three CA profiles, in the shape a real deployment uses:
 * **Intermediate CA** — signed by the root, `pathLenConstraint 1`, so exactly one more CA may follow it.
 * **Issuing CA** — signed by the intermediate, `pathLenConstraint 0`, so it may sign leaves and nothing else. A validator enforces that, and the page lets you prove it by trying.
 
-Then eleven leaf profiles: TLS server, TLS client, both at once, digital signature / non-repudiation, key encipherment, code signing, S/MIME, OCSP responder (with `id-pkix-ocsp-nocheck`), time stamping, smartcard logon and Kerberos KDC (PKINIT). A profile sets the extensions that kind of certificate normally carries; every one of them is then editable, which is the point — issuing the certificate that is wrong in **exactly one way** is how you find out what refuses it and what does not.
+Then twelve leaf profiles: TLS server, TLS client, both at once, digital signature / non-repudiation, key encipherment, **signing + encryption** (one key that both signs and is encrypted to, as a SAML SP's does), code signing, S/MIME, OCSP responder (with `id-pkix-ocsp-nocheck`), time stamping, smartcard logon and Kerberos KDC (PKINIT). A profile sets the extensions that kind of certificate normally carries; every one of them is then editable, which is the point — issuing the certificate that is wrong in **exactly one way** is how you find out what refuses it and what does not.
+
+### Every certificate the debugger mints uses these profiles
+The PKI page is not the only place a certificate is made. Several pages mint a self-signed certificate for a key they generate, and since 2026-12-11 every one of them goes through `x509.js`'s `selfSignedCertPem()`, which **requires** a profile and reads its KeyUsage through the key's own family (an EC key gets `keyAgreement` where an RSA key gets `keyEncipherment`, and an ML-DSA key gets signing usages only):
+
+| Where | The key is for | Profile |
+|---|---|---|
+| SAML Test Tools — SP key pair | signing the AuthnRequest **and** decrypting the EncryptedAssertion | `sign-encrypt` |
+| WS-Federation — RP key pair | signing the sign-in request **and** decrypting the token | `sign-encrypt` |
+| WS-Trust — requestor key pair | signing the RST **and** decrypting the issued token | `sign-encrypt` |
+| SAML Assertion Tool — signing key | signing the assertion | `digital-signature` |
+| SAML Assertion Tool — recipient key | being encrypted to | `key-encipherment` |
+| Digital Signature — RSA, JWS and XML panes | signing | `digital-signature` |
+| JWT Tools — signing key / encryption key | signing / being encrypted to | `digital-signature` / `key-encipherment` |
+| Encryption / Decryption — RSA pane | being encrypted to | `key-encipherment` |
+| Verifier (`vc-verifier.html`) — Request Object leaf | signing Request Objects (a JWS) | `digital-signature`, plus the host in its SAN |
+| Verifier — its root | issuing that leaf | `root-ca` |
+| `./generate-tls-cert.sh` — the stack's TLS hierarchy | root, issuing CA, TLS server | `root-ca`, `issuing-ca`, `tls-server` |
+
+Before that, `selfSignedCertPem()` defaulted to `tls-server`, so every signing and encryption key above asserted `serverAuth` and an RSA key-transport KeyUsage. The SAML SP, WS-Federation, WS-Trust and SAML Assertion Tool RSA keys were worse: they were node-forge certificates with **no extensions at all**. The Verifier's leaf was `tls-server` with its KeyUsage overwritten, so it carried a `serverAuth` EKU. The launcher's test SP certificate (`common/common.sh`, `generateSpKeyPair()`) was an `openssl req -x509` default, which is a **CA** certificate. It now carries the `sign-encrypt` extensions, written out for openssl. `tests/cert_viewer_fields.js` checks the table and fails on any shipped file that mints a certificate any other way.
+
+### Viewing a certificate
+**View certificate details** here, and on every page that has such a link, opens a **dialog over the page** (`client/src/cert_viewer.js`). It has two tabs. **Fields** is every field of RFC 5280 section 4.1 in its order, from `x509.js`'s `certificateFields()`: version and its encoding, serial in hex and decimal, both signature AlgorithmIdentifiers with their parameters, issuer and subject attribute by attribute (OID and string type), validity with its time encoding, the key and its facts, the unique identifiers, each extension decoded and as its raw `extnValue`, the signature, and the fingerprints. **PEM** is the certificate once, with Copy and Download. Esc, the ✕ and Close all dismiss it.
 
 ### Every algorithm combination
 The **signature algorithm** (what the issuer signs with) and the **subject key algorithm** (what is being certified) are chosen independently, and every combination works:

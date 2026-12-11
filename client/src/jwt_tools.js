@@ -41,6 +41,8 @@ var x509 = require("./x509");
 // fields hold, and how the panes read.
 var jwsLib = require("./jws");
 var rfc9068 = require("./rfc9068");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'jwt_tools',
                                 level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -1793,20 +1795,26 @@ async function syncVerificationKey() {
 // Decryption page's key panes need the same thing for the same reason, and a
 // second copy of a certificate profile is a second set of extensions to get
 // wrong. Only the subject differs between the two callers.
-async function buildSelfSignedCertPem(privPem, pubPem, desc) {
-  log.debug("Entering buildSelfSignedCertPem().");
+//
+// `use` is the JWK `use` of the key — 'sig' for the signing pane, 'enc' for
+// the JWE pane — and picks the x509.js profile: a signing key is
+// 'digital-signature', an encryption key 'key-encipherment' (read through an
+// EC key's family as keyAgreement, which is what ECDH-ES does with it).
+async function buildSelfSignedCertPem(privPem, pubPem, desc, use) {
+  log.debug("Entering buildSelfSignedCertPem(). use=" + use);
   var pem = await x509.selfSignedCertPem({
     subject: 'CN=jwt-tools generated key',
     publicPem: pubPem,
     privatePem: privPem,
-    desc: desc
+    desc: desc,
+    profile: use === 'enc' ? 'key-encipherment' : 'digital-signature'
   });
   log.debug("Leaving buildSelfSignedCertPem().");
   return pem;
 }
 
-// Build a self-signed cert from the current signing key pair and open the
-// certificate-details page (saml_cert.html) in a new tab. HMAC has no cert.
+// Build a self-signed cert from the current signing key pair and show it in
+// the certificate dialog (cert_viewer.js) over this page. HMAC has no cert.
 async function viewSigningCert() {
   log.debug("Entering viewSigningCert().");
   var desc = certDescriptor(val('sign_alg'));
@@ -1824,9 +1832,8 @@ async function viewSigningCert() {
   try {
     var privPem = await keys.asPrivatePem(priv, desc);
     var pubPem = await keys.asPublicPem(pub, desc);
-    var pem = await buildSelfSignedCertPem(privPem, pubPem, desc);
-    if (window.localStorage) localStorage.setItem('saml_cert_view', pem);
-    window.open('/saml_cert.html?from=jwt_tools.html', '_blank');
+    var pem = await buildSelfSignedCertPem(privPem, pubPem, desc, 'sig');
+    certViewer.show(pem);
   } catch (e) {
     log.error('viewSigningCert: ' + e.message);
     setVal('sign_status', 'Certificate error: ' + e.message);
@@ -1872,7 +1879,7 @@ async function downloadKeys(step) {
         cfg.pub.trim()) {
       certs = [await buildSelfSignedCertPem(
         await keys.asPrivatePem(cfg.priv, desc),
-        await keys.asPublicPem(cfg.pub, desc), desc)];
+        await keys.asPublicPem(cfg.pub, desc), desc, cfg.use)];
     }
     var result = await keys.exportKeyPair({
       format: cfg.fmt,

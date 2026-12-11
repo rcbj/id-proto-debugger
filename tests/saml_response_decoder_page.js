@@ -70,7 +70,7 @@
 //      titles (which call the BUNDLE's togglePane, a DIFFERENT function from
 //      the inline switch above them), each Copy button down both of its
 //      branches, Clear, the SP key-pair prefill in both directions, the
-//      certificate hand-off through to saml_cert.html and back, the Binding
+//      certificate dialog over this page, the Binding
 //      selector overriding the detection, the three query parameters that
 //      decode on load, the four refusals, and which TAB each kind of decode
 //      lands on.
@@ -109,6 +109,10 @@ const xd = requireSharedModule([
   path.join(__dirname, "xmldsig.js"),
   path.join(__dirname, "..", "common", "xmldsig.js"),
 ], "common/xmldsig.js");
+// An RSA pair with a bare self-signed certificate, synchronously: what
+// xmldsig.js's generateKeyPair() was before the debugger stopped
+// minting certificates there (see tests/xml_test_keypair.js).
+const xmlKeys = require("./xml_test_keypair");
 const sm = requireSharedModule([
   path.join(__dirname, "saml_message.js"),
   path.join(__dirname, "..", "client", "src", "saml_message.js"),
@@ -948,7 +952,7 @@ async function encryptedAssertion(driver, keyPair) {
   await openPage(driver);
   await decodeBlob(driver, postBody(response));
   await checkBox(driver, "srd_decrypt_enabled", true);
-  var other = xd.generateKeyPair(2048, "not-the-recipient");
+  var other = xmlKeys.generateKeyPair(2048, "not-the-recipient");
   await setInput(driver, "srd_dec_key", other.privateKeyPem);
   await click(driver, By.xpath(
     "//input[contains(@onclick, 'saml_response_decoder.decrypt(')]"));
@@ -1475,13 +1479,15 @@ async function spKeyPairPrefill(driver, keyPair) {
   log.debug("Leaving spKeyPairPrefill().");
 }
 
-// The hand-off to the shared certificate-details page: both routes to it, the
-// value it is handed, and the return link it draws — which is the entry this
-// page had to add to saml_cert.js's caller map, and the one thing here that
-// no other test in the suite would notice missing.
+// The certificate dialog: the link the render draws when a certificate was
+// found, and the certificate the dialog then shows, which must be the one in
+// the message's KeyInfo. Until 2026-12-11 this was a hand-off to
+// saml_cert.html in a new tab through localStorage, with a return link this
+// page had to be in saml_cert.js's caller map for; it is cert_viewer.js's
+// dialog over this page now, so what is checked is that it opens HERE.
 async function signerCertificateHandoff(driver, keyPair) {
   log.debug("Entering signerCertificateHandoff().");
-  log.info("=== The signer certificate hand-off ===");
+  log.info("=== The signer certificate dialog ===");
   await openPage(driver);
   var signed = xd.signEnveloped(
     response20(assertion20("_assertion_cert"), STATUS_SUCCESS_2), {
@@ -1499,54 +1505,34 @@ async function signerCertificateHandoff(driver, keyPair) {
     "\"viewSignerCert\"]');" +
     "return a ? { href: a.getAttribute('href'), text: a.textContent } : null;");
   assert.ok(link, "a signed response should offer to show its certificate.");
-  assert.ok(link.href.indexOf("from=saml_response_decoder.html") > 0,
-    "the hand-off must name this page as the caller: " + link.href);
 
   var before = await driver.getAllWindowHandles();
   await driver.executeScript(
     "document.querySelector('#srd_details a[onclick*=\"viewSignerCert\"]')" +
     ".click();");
   await driver.wait(async function () {
-    return (await driver.getAllWindowHandles()).length > before.length;
-  }, waitTime, "clicking the certificate link opened no window.");
-  var stashed = await driver.executeScript(
-    "return localStorage.getItem('saml_cert_view');");
+    return driver.executeScript(
+      "var t = document.querySelector('.certview textarea.certview-pem');" +
+      "return !!(t && document.querySelector('.certview " +
+      "[data-tab=\"fields\"].certview-panel table'));");
+  }, waitTime, "clicking the certificate link drew no certificate dialog.");
+  assert.strictEqual((await driver.getAllWindowHandles()).length,
+    before.length, "the certificate opened in a new tab rather than in a " +
+    "dialog over this page.");
+  var shown = await driver.executeScript(
+    "return document.querySelector('.certview textarea.certview-pem')" +
+    ".value.replace(/-----[^-]*-----/g, '').replace(/\\s+/g, '');");
   var expected = keyPair.certPem.replace(/-----[^-]*-----/g, "")
       .replace(/\s+/g, "");
-  assert.strictEqual(stashed, expected,
-    "the certificate handed over is not the one in the message's KeyInfo.");
-
-  var after = await driver.getAllWindowHandles();
-  var opened = after.filter(function (h) { return before.indexOf(h) < 0; })[0];
-  await driver.switchTo().window(opened);
-  await driver.wait(until.elementLocated(By.id("return_link")), waitTime);
-  await waitForCertPage(driver);
-  var back = await driver.findElement(By.id("return_link")).getText();
-  assert.ok(/SAML Response Decoder/.test(back),
-    "the certificate page must offer a way back to THIS page, which is an " +
-    "entry in saml_cert.js's caller map that nothing else here would miss: " +
-    back);
-  var shown = await driver.executeScript(
-    "var e = document.getElementById('saml_cert_input');" +
-    "return e ? e.value.replace(/\\s+/g, '') : '';");
-  assert.ok(shown.indexOf(expected) >= 0,
-    "the certificate page did not receive the certificate.");
-  await driver.close();
-  await driver.switchTo().window(before[0]);
-  log.info("[cert] OK — handed over, opened, and linked back.");
+  assert.strictEqual(shown, expected,
+    "the certificate shown is not the one in the message's KeyInfo.");
+  await driver.executeScript(
+    "document.querySelector('.certview-close').click();");
+  var gone = await driver.executeScript(
+    "return !document.querySelector('.certview');");
+  assert.ok(gone, "Close did not close the certificate dialog.");
+  log.info("[cert] OK — shown in a dialog over this page, and closed.");
   log.debug("Leaving signerCertificateHandoff().");
-}
-
-// The certificate page's own bundle, waited for the way openPage() waits for
-// this one's: its inline handlers are a browserify global that does not exist
-// until the bundle has run.
-async function waitForCertPage(driver) {
-  log.debug("Entering waitForCertPage().");
-  await driver.wait(async function () {
-    return driver.executeScript(
-      "return typeof window.saml_cert === 'object';");
-  }, waitTime, "the saml_cert bundle never defined its global.");
-  log.debug("Leaving waitForCertPage().");
 }
 
 // The Binding selector, which exists for the blob auto-detection cannot
@@ -1887,7 +1873,7 @@ async function wrongRecipientCertificate(driver, keyPair) {
     '</saml:EncryptedAssertion>', STATUS_SUCCESS_2);
   await decodeBlob(driver, postBody(response));
   await checkBox(driver, "srd_decrypt_enabled", true);
-  var other = xd.generateKeyPair(2048, "somebody-else");
+  var other = xmlKeys.generateKeyPair(2048, "somebody-else");
   await setInput(driver, "srd_dec_key", other.privateKeyPem);
   await setInput(driver, "srd_dec_cert", other.certPem);
   await click(driver, By.xpath(
@@ -2005,7 +1991,7 @@ async function consoleIsClean(driver) {
 async function decoderActivities(driver) {
   log.debug("Entering decoderActivities().");
   log.info("Generating a test key pair (pure-JS RSA — this takes a moment).");
-  var keyPair = xd.generateKeyPair(2048, "response-decoder-test");
+  var keyPair = xmlKeys.generateKeyPair(2048, "response-decoder-test");
   await post20BothSignatures(driver, keyPair);
   await oneSignatureIsNotTheOther(driver, keyPair);
   await saml11Response(driver);

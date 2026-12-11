@@ -780,15 +780,19 @@ async function makeVerifierIdentity(opts) {
   var root = await rootForSigning(o.root ||
                                   await makeVerifierRoot({ now: o.now }));
   var leafKey = await keyMaterial.generateKeyPair(keyAlgId);
-  // The leaf's KeyUsage is read through its P-256 key (#468, M5). The
-  // tls-server profile's list is RSA-shaped (digitalSignature,
-  // keyEncipherment), and RFC 5480 section 3 permits an id-ecPublicKey
-  // end-entity certificate only "digitalSignature; nonRepudiation; and/or
-  // keyAgreement" — keyEncipherment makes it non-conformant, and a Wallet
-  // that checks refuses the chain. This leaf only signs Request Objects, so
-  // digitalSignature is all it asserts.
-  var ext = x509.defaultExtensions("tls-server", desc);
-  ext.keyUsage.usages = ["digitalSignature"];
+  // THE LEAF SIGNS REQUEST OBJECTS AND NOTHING ELSE: it is a JWS signer, so
+  // it is issued under x509.js's 'digital-signature' profile —
+  // digitalSignature and nonRepudiation, no EKU. It was 'tls-server' with
+  // its KeyUsage overwritten until 2026-12-11, which left a serverAuth EKU
+  // on a certificate no TLS server presents: OpenID4VP binds the Verifier to
+  // the DNS name in its SAN (x509_san_dns) or to the certificate's hash
+  // (x509_hash), and neither is a TLS server authentication. The KeyUsage is
+  // read through the key's family (#468, M5), and RFC 5480 section 3 permits
+  // both bits on an id-ecPublicKey end-entity certificate, as RFC 8410 does
+  // on Ed25519; keyEncipherment, which a Wallet that checks refuses, never
+  // appears.
+  var LEAF_PROFILE = "digital-signature";
+  var ext = x509.defaultExtensions(LEAF_PROFILE, desc);
   var ip = ipHost(o.dnsName);
   ext.subjectAltName = { present: true, critical: false,
     names: [ip ? { kind: "ip", value: ip }
@@ -798,7 +802,7 @@ async function makeVerifierIdentity(opts) {
       entries: [{ method: "caIssuers", url: String(o.caIssuersUrl) }] };
   }
   var leaf = await x509.issueCertificate({
-    profile: "tls-server",
+    profile: LEAF_PROFILE,
     subject: "CN=" + (ip || o.dnsName) + ",O=idptools",
     subjectPublicKey: leafKey.publicPem,
     issuer: { certificatePem: root.certificatePem,
