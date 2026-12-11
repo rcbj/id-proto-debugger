@@ -74,6 +74,21 @@ function repoRoot() {
   return candidates[1];
 }
 const ROOT = repoRoot();
+
+// common/xmldsig.js requires bunyan and its crypto modules; in the tests
+// image common/ under source-tree has no node_modules beside it, so the
+// flat copy beside this test (tests/Dockerfile) is tried first, as
+// wstrust_xpath_maps.js and xmlsec_interop.js do (module_paths.js).
+const { requireSharedModule } = require("./module_paths.js");
+
+function xmldsig() {
+  log.debug("Entering xmldsig().");
+  const xd = requireSharedModule([path.join(__dirname, "xmldsig.js"),
+                                  path.join(ROOT, "common", "xmldsig.js")],
+                                 "common/xmldsig.js");
+  log.debug("Leaving xmldsig().");
+  return xd;
+}
 const SRC = path.join(ROOT, "client", "src");
 const PUBLIC = path.join(ROOT, "client", "public");
 const COMMON_DIRS = ["", "crypto", "krb5", "spiffe"];
@@ -98,6 +113,20 @@ Module._resolveFilename = function (request, parent) {
                     "; using " + f);
           return f;
         }
+      }
+    }
+    // A package (bunyan, node-forge, xml-crypto) required by a module read
+    // from /usr/src/source-tree, which has no node_modules beside it in the
+    // tests image: resolved from this test's own directory, whose
+    // node_modules holds the same packages.
+    if (request.charAt(0) !== "." && !path.isAbsolute(request)) {
+      try {
+        const f = require.resolve(request, { paths: [__dirname] });
+        log.debug("Caught in _resolveFilename(): " + e.message +
+                  "; using " + f);
+        return f;
+      } catch (e2) {
+        log.debug("Caught in _resolveFilename(): " + e2.message);
       }
     }
     throw e;
@@ -277,7 +306,7 @@ const KEYS = {};
 
 function makeKeys() {
   log.debug("Entering makeKeys().");
-  const xd = require(path.join(ROOT, "common", "xmldsig.js"));
+  const xd = xmldsig();
   KEYS.signer = xd.generateKeyPair(2048, "page signer");
   KEYS.recipient = xd.generateKeyPair(2048, "page recipient");
   KEYS.other = xd.generateKeyPair(2048, "page other");
@@ -891,7 +920,7 @@ function groupBuilder() {
 
 function stsResponse(encryptTo) {
   log.debug("Entering stsResponse().");
-  const xd = require(path.join(ROOT, "common", "xmldsig.js"));
+  const xd = xmldsig();
   const wp = wpOf();
   const now = new Date();
   const assertion = '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:' +
