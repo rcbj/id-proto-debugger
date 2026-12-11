@@ -288,10 +288,13 @@ function canonical(xml) {
   return xd.canonicalize(doc.documentElement);
 }
 
-// A key pair and a self-signed certificate the debugger's own way.
+// A key pair and a bare self-signed certificate: common/xmldsig.js mints
+// no certificates since #657, so the tests' forge fixture does.
+const xmlKeys = require("./xml_test_keypair");
+
 function rsaPair(cn) {
   log.debug("Entering rsaPair(). " + cn);
-  const kp = xd.generateKeyPair(2048, cn);
+  const kp = xmlKeys.generateKeyPair(2048, cn);
   log.debug("Leaving rsaPair().");
   return kp;
 }
