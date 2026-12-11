@@ -26,6 +26,8 @@ var pqKeys = require("./pq_xml_keys");
 var xdPqc = require("./xmldsig_pqc");
 // The certificate dialog every "View certificate" link here opens.
 var certViewer = require("./cert_viewer");
+// The expected message protection, checked (wstrust_protection.js).
+var wp = require("./wstrust_protection");
 var log = bunyan.createLogger({ name: 'wstrust_response',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -52,6 +54,11 @@ var lastEncryptedXml = '';
 // Per page load, so two tabs never share them.
 var lastResponseXml = '';
 var lastDecryptedXml = '';
+// The opened document Decrypt made, each restored element marked, and the
+// request and expectations of this exchange: the Protection checks' input.
+var lastDecryptedDoc = null;
+var lastRequestXml = '';
+var lastMeta = {};
 
 // The browser storage keys the message-signature trust settings are kept
 // under (#639). The trusted certificate is kept as its SHA-256 fingerprint,
@@ -414,6 +421,9 @@ function render(requestXml, responseXml, meta) {
   meta = meta || {};
   lastResponseXml = responseXml || '';
   lastDecryptedXml = '';
+  lastDecryptedDoc = null;
+  lastRequestXml = requestXml || '';
+  lastMeta = meta;
   setVal('wst_request_xml', formatXml(requestXml));
   setVal('wst_response_xml', formatXml(responseXml));
 
@@ -708,6 +718,7 @@ function decryptToken() {
     return false;
   }
   lastDecryptedXml = result.xml;
+  lastDecryptedDoc = result.doc || null;
   setVal('wst_response_dec_xml', formatXml(lastDecryptedXml));
   var decTab = el('tab_resp_dec_btn');
   if (decTab) {
@@ -960,6 +971,43 @@ function formatMessageResult(outcome, signer, trust) {
   return html;
 }
 
+// THE PROTECTION CHECKS: what the WS-Trust Test Tools page said the answer
+// should carry (its Response Protection settings, snapshotted with the
+// exchange), held to the answer — per expression signed and encrypted, the
+// order, the algorithms, the recipient. Every row is a report: nothing here
+// stops decryption or display.
+function renderProtectionChecks(outcome) {
+  log.debug("Entering renderProtectionChecks().");
+  var holder = el('wst_protection_checks');
+  if (!holder) {
+    log.debug("Leaving renderProtectionChecks(). No section.");
+    return;
+  }
+  var parse = function (xml) {
+    if (!xml) {
+      return null;
+    }
+    var d = new DOMParser().parseFromString(xml, 'application/xml');
+    return d.getElementsByTagName('parsererror').length ? null : d;
+  };
+  try {
+    var rows = wp.protectionReport({
+      receivedDoc: parse(lastResponseXml),
+      decryptedDoc: lastDecryptedDoc,
+      requestDoc: parse(lastRequestXml),
+      outcome: outcome,
+      expect: lastMeta.protection || {}
+    }, wv.thumbprintB64);
+    // reportHtml() escapes every value it draws.
+    holder.innerHTML = wp.reportHtml(rows);
+  } catch (e) {
+    log.debug("Caught in renderProtectionChecks(): " + e.message);
+    holder.textContent = 'The protection checks could not be made: ' +
+      e.message;
+  }
+  log.debug("Leaving renderProtectionChecks().");
+}
+
 // Verify the message signature over the response as it arrived and, after
 // Decrypt, over the decrypted response; then decide trust in the signer.
 function verifyMessage() {
@@ -993,6 +1041,7 @@ function verifyMessage() {
     log.debug("Leaving verifyMessage(). Error.");
     return false;
   }
+  renderProtectionChecks(outcome);
   var r = outcome.chosen;
   msgSignerB64 = r.signerCertB64 || '';
   msgSignerSha256 = msgSignerB64 ? wv.certSha256(msgSignerB64) : '';

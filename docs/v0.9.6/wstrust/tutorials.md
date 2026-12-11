@@ -125,8 +125,8 @@ Validate and Cancel are not asked for one.
 ## Sign the request
 
 **Digitally sign the request** with **Credential** set to **None**.
-The signature is the authentication. **Also sign the Timestamp** stays
-on. The certificate is in `KeyInfo`.
+The signature is the authentication. The **Timestamp** box of the
+signing map stays ticked. The certificate is in `KeyInfo`.
 
 On iya-sts in product mode that certificate has to be one the service
 already holds for this account, or a leaf its message-signing CA
@@ -145,8 +145,8 @@ stored. The steps are in
 [setup-iya-sts.md](setup-iya-sts.md#a-signed-request). Do not send a
 UsernameToken beside the signature unless it names that same account.
 
-1. Tick **Digitally sign the request**. Leave **Also sign the
-   Timestamp** on and **Signature Algorithm** on RSA-SHA256. The
+1. Tick **Digitally sign the request**. Leave the **Body** and
+   **Timestamp** boxes ticked and **Signature Algorithm** on RSA-SHA256. The
    picture is those controls. The private key is on the page below
    them and is not in the picture.
 
