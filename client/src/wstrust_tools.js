@@ -679,7 +679,8 @@ function signWsSecurity(soapXml) {
   log.debug("Leaving signWsSecurity().");
   return xd.signWsSecurity(soapXml, Object.assign({
     sigAlg: val('wst_sig_alg') || xd.SIG_ALG_RSA_SHA256,
-    signTimestamp: checked('wst_sign_timestamp')
+    signTimestamp: checked('wst_sign_timestamp'),
+    signHeaders: checked('wst_sign_headers')
   }, keyOpts));
 }
 
@@ -839,27 +840,91 @@ function encryptSoapBody(soapXml) {
   // encapsulated to whatever the Key Transport menu says — RSA transport
   // cannot reach it — in iya-sts's wire form (pq_xml_keys.js); any other
   // recipient takes the menu's method, as before.
+  var encXml = xd.encryptXml(rstXml, encryptionOptions(val('wst_enc_type')));
+  var encNode = doc.importNode(new DOMParser().parseFromString(encXml,
+      'application/xml').documentElement, true);
+  body.replaceChild(encNode, rst);
+  log.debug("Leaving encryptSoapBody().");
+  return new XMLSerializer().serializeToString(doc);
+}
+
+// The XML Encryption options the menus name, for an EncryptedData of `type`
+// (the menu's for the Body; always Element for a header block).
+function encryptionOptions(type) {
+  log.debug("Entering encryptionOptions().");
   var kem = pqKeys.kemEncryptionOptions(val('wst_enc_cert'), xdPqc.kemFor);
-  var encXml = xd.encryptXml(rstXml, kem ? {
+  log.debug("Leaving encryptionOptions().");
+  return kem ? {
     dataAlg: val('wst_enc_data_alg'),
     keyAlg: kem.keyAlg,
     kem: kem.kem,
     kemPublicKey: kem.kemPublicKey,
-    type: val('wst_enc_type'),
+    type: type,
     c14nMode: val('wst_enc_c14n')
   } : {
     certPem: encryptionCertificatePem(),
     dataAlg: val('wst_enc_data_alg'),
     keyAlg: val('wst_enc_key_alg'),
-    type: val('wst_enc_type'),
+    type: type,
     c14nMode: val('wst_enc_c14n'),
     digest: val('wst_enc_digest'),
     mgf: val('wst_enc_mgf')
+  };
+}
+
+// Encrypt every SOAP header block but the wsse:Security header, after any
+// signature: each becomes a WS-Security 1.1 <wsse11:EncryptedHeader> holding
+// an Element <xenc:EncryptedData> with its own EncryptedKey, the shape
+// iya-sts opens (ws_encryption.ts) and writes in its own answers. A signed
+// block's wsu:Id is inside the ciphertext; the receiver decrypts the
+// EncryptedHeader back into that block before it checks the signature.
+var WSSE11_NS = 'http://docs.oasis-open.org/wss/oasis-wss-wssecurity-' +
+    'secext-1.1.xsd';
+var WSU_NS = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-' +
+    'wssecurity-utility-1.0.xsd';
+function encryptSoapHeaders(soapXml) {
+  log.debug("Entering encryptSoapHeaders().");
+  var doc = new DOMParser().parseFromString(soapXml, 'application/xml');
+  var header = null, top = doc.documentElement.firstChild;
+  while (top) {
+    if (top.nodeType === 1 && top.localName === 'Header') {
+      header = top;
+      break;
+    }
+    top = top.nextSibling;
+  }
+  if (!header) {
+    log.debug("Leaving encryptSoapHeaders(). No header.");
+    throw new Error('No <soap:Header> to encrypt — add WS-Addressing ' +
+        'headers.');
+  }
+  var blocks = [], c = header.firstChild;
+  while (c) {
+    if (c.nodeType === 1 && c.localName !== 'Security') blocks.push(c);
+    c = c.nextSibling;
+  }
+  if (!blocks.length) {
+    log.debug("Leaving encryptSoapHeaders(). Nothing but Security.");
+    throw new Error('No header block but wsse:Security to encrypt — add ' +
+        'WS-Addressing headers.');
+  }
+  var options = encryptionOptions('http://www.w3.org/2001/04/xmlenc#Element');
+  blocks.forEach(function (block, i) {
+    var encXml = xd.encryptXml(new XMLSerializer().serializeToString(block),
+        options);
+    var encNode = doc.importNode(new DOMParser().parseFromString(encXml,
+        'application/xml').documentElement, true);
+    var holder = doc.createElementNS(WSSE11_NS, 'wsse11:EncryptedHeader');
+    var r = new Uint8Array(4);
+    window.crypto.getRandomValues(r);
+    holder.setAttributeNS(WSU_NS, 'wsu:Id', 'eh-' + (i + 1) + '-' +
+        Array.prototype.map.call(r, function (x) {
+          return ('0' + x.toString(16)).slice(-2);
+        }).join(''));
+    holder.appendChild(encNode);
+    header.replaceChild(holder, block);
   });
-  var encNode = doc.importNode(new DOMParser().parseFromString(encXml,
-      'application/xml').documentElement, true);
-  body.replaceChild(encNode, rst);
-  log.debug("Leaving encryptSoapBody().");
+  log.debug("Leaving encryptSoapHeaders().");
   return new XMLSerializer().serializeToString(doc);
 }
 
@@ -868,7 +933,10 @@ function buildFinalRequest() {
   log.debug("Entering buildFinalRequest().");
   var xml = buildSoapEnvelope();
   if (checked('wst_sign_request')) xml = signWsSecurity(xml);
-  if (checked('wst_encrypt_request')) xml = encryptSoapBody(xml);
+  if (checked('wst_encrypt_request')) {
+    xml = encryptSoapBody(xml);
+    if (checked('wst_encrypt_headers')) xml = encryptSoapHeaders(xml);
+  }
   log.debug("Leaving buildFinalRequest().");
   return xml;
 }
@@ -892,8 +960,12 @@ function buildRequestUi() {
     var xml = buildFinalRequest();
     setVal('wst_generated_request', formatXml(xml));
     var op = val('wst_operation');
-    var bits = (checked('wst_sign_request') ? 'signed' : 'unsigned') +
-        (checked('wst_encrypt_request') ? ' + encrypted body' : '');
+    var signing = checked('wst_sign_request');
+    var encrypting = checked('wst_encrypt_request');
+    var bits = (signing ? 'signed' +
+        (checked('wst_sign_headers') ? ' with headers' : '') : 'unsigned') +
+        (encrypting ? ' + encrypted body' +
+        (checked('wst_encrypt_headers') ? ' and headers' : '') : '');
     var msg = 'Built ' + op + ' RequestSecurityToken (' + bits + ').';
     setStatus('wst_call_status', msg);
   } catch (e) {
@@ -1002,8 +1074,56 @@ function currentUser() {
     log.debug("Leaving currentUser().");
     return '(SAML token)';
   }
+  // No credential but a signed request: the signer certificate's subject IS
+  // who the request is made as (an STS that authenticates the requestor by
+  // the message signature, iya-sts's Credential None), and it is known
+  // before the call, so the log names it rather than "(anonymous)".
+  if (checked('wst_sign_request')) {
+    var signer = signerSubject(val('wst_sp_cert'));
+    if (signer) {
+      log.debug("Leaving currentUser(). The signer.");
+      return signer;
+    }
+  }
   log.debug("Leaving currentUser().");
   return '(anonymous)';
+}
+
+// The subject of the signing certificate (PEM or bare base64 DER), as
+// "CN=alice", or the whole DN when it has no CN; '' when there is none.
+// Read from the ASN.1 rather than forge.pki.certificateFromPem(), which
+// refuses a certificate whose key is not RSA — an ML-DSA, SLH-DSA or EC
+// signer's subject is read the same way.
+function signerSubject(certText) {
+  log.debug("Entering signerSubject().");
+  if (!certText || !String(certText).trim()) {
+    log.debug("Leaving signerSubject(). No certificate.");
+    return '';
+  }
+  try {
+    // The first certificate only: a chain pasted after it is not the signer.
+    var first = String(certText).match(
+        /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/);
+    var b64 = xd.certPemToB64(first ? first[0] : String(certText));
+    var cert = forge.asn1.fromDer(forge.util.decode64(b64));
+    var tbs = cert.value[0].value;
+    // tbsCertificate: [0] version (explicit, optional), serial, signature,
+    // issuer, validity, subject, ...
+    var at = (tbs[0].tagClass === forge.asn1.Class.CONTEXT_SPECIFIC) ? 1 : 0;
+    var rdns = forge.pki.RDNAttributesAsArray(tbs[at + 4]);
+    var cn = rdns.filter(function (a) {
+      return a.shortName === 'CN';
+    })[0];
+    var out = cn ? 'CN=' + cn.value : rdns.map(function (a) {
+      return (a.shortName || a.type) + '=' + a.value;
+    }).join(', ');
+    log.debug("Leaving signerSubject().");
+    return out;
+  } catch (e) {
+    log.debug("Caught in signerSubject(): " + ((e && e.message) || e));
+    log.debug("Leaving signerSubject(). Unreadable.");
+    return '';
+  }
 }
 
 function historyEntry(result, detail) {

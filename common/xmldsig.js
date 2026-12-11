@@ -987,7 +987,8 @@ function encryptXml(xml, opts) {
 // element ids): the caller passes the SOAP string and the signing material, so
 // this is unit-testable against an external verifier (xml-crypto).
 //
-// opts: { privateKeyPem, certPem, sigAlg, signTimestamp, keyReference }
+// opts: { privateKeyPem, certPem, sigAlg, signTimestamp, signHeaders,
+//         keyReference }
 //
 // keyReference says how the signature names its certificate:
 //
@@ -1064,6 +1065,33 @@ function signWsSecurity(soapXml, opts) {
   if (opts.signTimestamp) {
     var ts = firstByLocal(doc, 'Timestamp');
     if (ts) targets.push(ts);
+  }
+  // opts.signHeaders: every header block of the envelope but the security
+  // header itself (WS-Addressing's Action, MessageID, To, ReplyTo...),
+  // each by a wsu:Id given here when it has none — what an STS whose
+  // signing policy names the SOAP Header (sp:SignedParts' sp:Header, or an
+  // XPath per block) requires of the request.
+  if (opts.signHeaders) {
+    var header = null;
+    var top = doc.documentElement.firstChild;
+    while (top) {
+      if (top.nodeType === 1 && top.localName === 'Header') {
+        header = top;
+        break;
+      }
+      top = top.nextSibling;
+    }
+    var block = header ? header.firstChild : null;
+    while (block) {
+      if (block.nodeType === 1 && block !== security) {
+        if (!block.getAttributeNS(WSU_NS, 'Id')) {
+          block.setAttributeNS(WSU_NS, 'wsu:Id', 'hdr-' +
+              forge.util.bytesToHex(forge.random.getBytesSync(8)));
+        }
+        targets.push(block);
+      }
+      block = block.nextSibling;
+    }
   }
 
   var refs = targets.map(function (t) {

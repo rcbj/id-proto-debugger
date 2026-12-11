@@ -55,6 +55,9 @@ model WstrustToolsKeys {
   wstrust_wst_enc_type: unknown;
 
   @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_encrypt_headers: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
   wstrust_wst_encrypt_request: unknown;
 
   @storageKey(#{ area: "local", class: "ordinary" })
@@ -86,6 +89,9 @@ model WstrustToolsKeys {
 
   @storageKey(#{ area: "local", class: "ordinary" })
   wstrust_wst_sig_alg: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_sign_headers: unknown;
 
   @storageKey(#{ area: "local", class: "ordinary" })
   wstrust_wst_sign_request: unknown;
