@@ -14,6 +14,18 @@ release is numbered, built and published is
 
 In development. Changes are described here as they land.
 
+### Composite ML-DSA and ML-KEM in XML, under provisional identifiers
+
+The SAML 2.0, SAML 1.1, WS-Federation, WS-Trust and XML Signature pages
+sign and verify with ML-DSA-65 + ECDSA P-384 and ML-DSA-87 + ECDSA P-384
+(RFC 10073), and encrypt and decrypt with ML-KEM-768 + X25519,
+ML-KEM-768 + P-256 and ML-KEM-1024 + P-384
+(draft-ietf-lamps-pq-composite-kem-24). The PKI page issues composite
+ML-KEM key-encipherment certificates beside the composite ML-DSA ones.
+**The XML identifiers are provisional**, shared with iya-sts
+(rcbj/iya-sts#2696) until a standard names them, and every menu says so.
+[Post-quantum XML](xmldsig-pqc.md#composite-signatures-and-composite-kems-provisional-identifiers).
+
 ### Delegation chains, hop by hop: Token Exchange and GNAP
 
 For walking a request through several tiers. The Token Exchange pane on

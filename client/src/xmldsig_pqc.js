@@ -62,6 +62,14 @@ var pkEncryption = require("./pk_encryption");
 // client/src/frodokem.js, which is written from the specification and held
 // to the reference implementation's Known Answer Tests.
 var frodokem = require("./frodokem");
+// The composites of rcbj/iya-sts#2696 — RFC 10073 signatures and
+// draft-ietf-lamps-pq-composite-kem-24 KEMs — are the X.509 encodings, which
+// live in pqc_x509.js rather than in pqc.js: pqc.js's composite ML-DSA is the
+// JOSE draft's (a different ECDSA encoding) and its composite KEMs are draft
+// -08's (different labels and OIDs). The provisional XML identifiers name the
+// X.509 constructions, so that a key from a certificate signs and decrypts
+// with no conversion.
+var pqx = require("./pqc_x509");
 
 // A forge binary string to the bytes it stands for. One character per byte;
 // see the header for what a TextEncoder would do here instead.
@@ -140,12 +148,17 @@ function engineFor(spec) {
         (spec && spec.label ? spec.label : 'that SignatureMethod') + '" is ' +
         'not one of the post-quantum methods this module signs. It handles ' +
         'the sixteen identifiers of ' +
-        'draft-eastlake-rfc9231bis-xmlsec-uris; RSA is built into ' +
+        'draft-eastlake-rfc9231bis-xmlsec-uris and the two provisional ' +
+        'composite ones of rcbj/iya-sts#2696; RSA is built into ' +
         'common/xmldsig.js and ECDSA and HMAC have signers of their own.');
   }
   if (spec.family === 'mldsa' || spec.family === 'slhdsa') {
     log.debug("Leaving engineFor(). pqc.js.");
     return 'pqc';
+  }
+  if (spec.family === 'composite-mldsa') {
+    log.debug("Leaving engineFor(). pqc_x509.js.");
+    return 'composite';
   }
   if (spec.family === 'hsslms') {
     log.debug("Leaving engineFor(). hbs.js.");
@@ -154,7 +167,7 @@ function engineFor(spec) {
   log.debug("Leaving engineFor(). No engine.");
   throw new Error('xmldsig_pqc: no engine for the "' + spec.family +
       '" family. This module routes mldsa and slhdsa to pqc.js and hsslms ' +
-      'to hbs.js.');
+      'to hbs.js, and composite-mldsa to pqc_x509.js.');
 }
 
 // ---------------------------------------------------------------------------
@@ -184,6 +197,14 @@ function signerFor(key, options) {
       var sig = pqc.signWithPriv(spec.alg, message, asBytes(key));
       log.debug("Leaving the post-quantum signer. " + sig.length + " bytes.");
       return sig;
+    }
+    if (engine === 'composite') {
+      // RFC 10073 with the empty application context X.509 uses: the
+      // SignedInfo octets are M, and the RFC's M' is built inside.
+      var composite = pqx.signSync(spec.alg, message, asBytes(key));
+      log.debug("Leaving the post-quantum signer. Composite, " +
+                composite.length + " bytes.");
+      return composite;
     }
     if (typeof o.onKeyAdvanced !== 'function') {
       log.debug("Leaving the post-quantum signer. No onKeyAdvanced.");
@@ -236,6 +257,15 @@ function verifierFor(key) {
       log.debug("Leaving the post-quantum verifier. ok=" + ok);
       return ok;
     }
+    if (engine === 'composite') {
+      // Both halves, always: verifyComposite() is true only when the ML-DSA
+      // AND the ECDSA signature verify.
+      var compositeOk = pqx.verifySync(spec.alg, sigBytes, message,
+                                       asBytes(key));
+      log.debug("Leaving the post-quantum verifier. Composite ok=" +
+                compositeOk);
+      return compositeOk;
+    }
     var hssOk = hbs.hssVerify(asBytes(key), message, sigBytes);
     log.debug("Leaving the post-quantum verifier. HSS/LMS ok=" + hssOk);
     return hssOk;
@@ -284,13 +314,32 @@ function kemFor(spec) {
       }
     };
   }
+  if (spec && spec.family === 'composite-mlkem') {
+    log.debug("Leaving kemFor(). Composite ML-KEM.");
+    return {
+      encapsulate: function (publicKey) {
+        log.debug("Entering encapsulate(). alg=" + spec.alg);
+        const out = pqx.compositeKemEncapsulate(spec.alg, asBytes(publicKey));
+        log.debug("Leaving encapsulate().");
+        return { ciphertext: out.ciphertext, sharedSecret: out.sharedSecret };
+      },
+      decapsulate: function (ciphertext, privateKey) {
+        log.debug("Entering decapsulate(). alg=" + spec.alg);
+        const secret = pqx.compositeKemDecapsulate(spec.alg,
+            asBytes(ciphertext), asBytes(privateKey));
+        log.debug("Leaving decapsulate().");
+        return secret;
+      }
+    };
+  }
   if (!spec || spec.family !== 'mlkem') {
     log.debug("Leaving kemFor(). Not a key-encapsulation method.");
     throw new Error('xmldsig_pqc: "' +
         (spec && spec.label ? spec.label : 'that EncryptionMethod') + '" is ' +
         'not a key-encapsulation method this module performs. It handles the ' +
-        'three ML-KEM identifiers of section 3.6.9 and the twelve FrodoKEM ' +
-        'ones of section 3.6.10; RSA key transport is built into ' +
+        'three ML-KEM identifiers of section 3.6.9, the twelve FrodoKEM ' +
+        'ones of section 3.6.10 and the three provisional composite ones ' +
+        'of rcbj/iya-sts#2696; RSA key transport is built into ' +
         'common/xmldsig.js.');
   }
   const primitive = pkEncryption.mlkemSet(spec.alg).kem;
@@ -357,6 +406,14 @@ function appendSignatureOptions(select, sigMethods, uris) {
   group.setAttribute("data-pq-options", "1");
   group.setAttribute("label",
       "Post-quantum — draft-eastlake-rfc9231bis-xmlsec-uris");
+  // THE COMPOSITES GO IN A GROUP OF THEIR OWN, because what sets them apart
+  // is not the algorithm but the identifier: no standard or draft names one,
+  // and the group's label says so before anybody picks one.
+  var provisional = doc.createElement("optgroup");
+  provisional.setAttribute("data-pq-options", "provisional");
+  provisional.setAttribute("label",
+      "Composite — PROVISIONAL / draft identifiers (iya-sts #2696)");
+  var inProvisional = 0;
   var added = 0;
   for (var i = 0; i < uris.length; i++) {
     var spec = sigMethods[uris[i]];
@@ -370,16 +427,79 @@ function appendSignatureOptions(select, sigMethods, uris) {
     // actually goes into SignedInfo is the identifier — which is the half a
     // reader needs when an identity provider refuses it.
     option.setAttribute("title", uris[i]);
-    group.appendChild(option);
+    if (spec.provisional) {
+      provisional.appendChild(option);
+      inProvisional++;
+    } else {
+      group.appendChild(option);
+    }
     added++;
   }
   select.appendChild(group);
+  if (inProvisional > 0) {
+    select.appendChild(provisional);
+  }
   log.debug("Leaving appendSignatureOptions(). " + added + " added.");
+  return added;
+}
+
+// The same for a menu of key-encapsulation methods (an EncryptedKey's
+// EncryptionMethod): the draft's ML-KEM and FrodoKEM identifiers in one
+// group, and the provisional composite ones of rcbj/iya-sts#2696 in a second
+// whose label says the identifiers are provisional. Idempotent, like the
+// signature menu.
+function appendKemOptions(select, kemMethods, uris) {
+  log.debug("Entering appendKemOptions().");
+  if (!select || !select.ownerDocument) {
+    log.debug("Leaving appendKemOptions(). No select element.");
+    return 0;
+  }
+  var doc = select.ownerDocument;
+  var existing = select.getElementsByTagName("optgroup");
+  for (var e = 0; e < existing.length; e++) {
+    if (existing[e].getAttribute("data-kem-options")) {
+      log.debug("Leaving appendKemOptions(). Already there.");
+      return 0;
+    }
+  }
+  var group = doc.createElement("optgroup");
+  group.setAttribute("data-kem-options", "1");
+  group.setAttribute("label",
+      "Key encapsulation — draft-eastlake-rfc9231bis-xmlsec-uris");
+  var provisional = doc.createElement("optgroup");
+  provisional.setAttribute("data-kem-options", "provisional");
+  provisional.setAttribute("label",
+      "Composite KEM — PROVISIONAL / draft identifiers (iya-sts #2696)");
+  var inProvisional = 0;
+  var added = 0;
+  for (var i = 0; i < uris.length; i++) {
+    var spec = kemMethods[uris[i]];
+    if (!spec) {
+      continue;
+    }
+    var option = doc.createElement("option");
+    option.setAttribute("value", uris[i]);
+    option.appendChild(doc.createTextNode(spec.label));
+    option.setAttribute("title", uris[i]);
+    if (spec.provisional) {
+      provisional.appendChild(option);
+      inProvisional++;
+    } else {
+      group.appendChild(option);
+    }
+    added++;
+  }
+  select.appendChild(group);
+  if (inProvisional > 0) {
+    select.appendChild(provisional);
+  }
+  log.debug("Leaving appendKemOptions(). " + added + " added.");
   return added;
 }
 
 module.exports = {
   appendSignatureOptions: appendSignatureOptions,
+  appendKemOptions: appendKemOptions,
   signerFor: signerFor,
   verifierFor: verifierFor,
   engineFor: engineFor,

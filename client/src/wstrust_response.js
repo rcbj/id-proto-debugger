@@ -937,7 +937,7 @@ function renderProtectionChecks(outcome) {
       requestDoc: parse(lastRequestXml),
       outcome: outcome,
       expect: lastMeta.protection || {}
-    }, wv.thumbprintB64);
+    }, wv.thumbprintB64, wv.publicKeyB64);
     // reportHtml() escapes every value it draws.
     holder.innerHTML = wp.reportHtml(rows);
   } catch (e) {

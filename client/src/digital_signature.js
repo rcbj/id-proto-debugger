@@ -85,6 +85,9 @@ var xmldsig = require("./xmldsig");
 // pqc.js and hbs.js loaded, which is why the XML pane can offer them at no
 // cost at all. See docs/v0.9.6/xmldsig-pqc.md.
 var xmldsigPqc = require("./xmldsig_pqc");
+// RFC 10073 composite keys for the provisional XML composite URIs
+// (iya-sts #2696): the X.509 serialization, not pqc.js's JOSE one.
+var pqx = require("./pqc_x509");
 // The certificate dialog every "View certificate" link here opens.
 var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'digital_signature',
@@ -2066,6 +2069,28 @@ function xmlGenerateKeys() {
       return false;
     }
     setVal('ds_xml_status', 'Generating a ' + spec.label + ' key pair…');
+    if (spec.family === 'composite-mldsa') {
+      defer(async function () {
+        try {
+          var comp = await pqx.generateKeyPair(spec.alg);
+          setVal('ds_xml_private_key', bytesToHex(comp.priv));
+          setVal('ds_xml_public_key', bytesToHex(comp.pub));
+          setVal('ds_xml_cert', '');
+          setVal('ds_xml_status', 'Generated a ' + spec.label + ' key ' +
+                 'pair, in RFC 10073\'s serialization: the private key is ' +
+                 'the 32-byte ML-DSA seed and a P-384 ECPrivateKey, the ' +
+                 'public key ML-DSA\'s and the uncompressed point. THE ' +
+                 'SignatureMethod URI IS PROVISIONAL — no standard names ' +
+                 'one yet; it is the one this debugger and iya-sts share ' +
+                 '(rcbj/iya-sts#2696).');
+        } catch (e) {
+          log.error('xmlGenerateKeys: ' + e.message);
+          setVal('ds_xml_status', 'Key generation error: ' + e.message);
+        }
+      });
+      log.debug("Leaving xmlGenerateKeys(). Composite.");
+      return false;
+    }
     defer(function () {
       try {
         var akp = pqc.generateAkpKeyPair(spec.alg);

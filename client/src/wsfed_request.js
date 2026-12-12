@@ -33,6 +33,10 @@ var x509 = require("./x509");
 var xdPqc = require("./xmldsig_pqc");
 var pqc = require("./pqc");
 var hbs = require("./hbs");
+// An RFC 10073 composite key (iya-sts #2696's provisional URIs) is made by
+// pqc_x509.js, whose serialization the XML signer takes; pqc.js's composite
+// is the JOSE one, a different encoding.
+var pqx = require("./pqc_x509");
 // The scheme allowlist applied before navigating anywhere. See url_safety.js
 // for why this is not DOMPurify.
 var urlSafety = require("./url_safety");
@@ -439,12 +443,17 @@ function generateKeys() {
   if (pqSpec) {
     setStatus('wsfed_call_status', 'Generating a ' + pqSpec.label + ' key ' +
               'pair…');
-    setTimeout(function () {
+    setTimeout(async function () {
       try {
-        var pair = pqSpec.family === 'hsslms'
-          ? hbs.hssKeygen({ levels: [{ lms: 'LMS_SHA256_M32_H5',
-                                       lmots: 'LMOTS_SHA256_N32_W8' }] })
-          : pqc.generateAkpKeyPair(pqSpec.alg);
+        var pair;
+        if (pqSpec.family === 'hsslms') {
+          pair = hbs.hssKeygen({ levels: [{ lms: 'LMS_SHA256_M32_H5',
+                                            lmots: 'LMOTS_SHA256_N32_W8' }] });
+        } else if (pqSpec.family === 'composite-mldsa') {
+          pair = await pqx.generateKeyPair(pqSpec.alg);
+        } else {
+          pair = pqc.generateAkpKeyPair(pqSpec.alg);
+        }
         setVal('wsfed_rp_private_key',
                pqBytesToHex(pair.priv || pair.privateKey));
         setVal('wsfed_rp_cert', pqBytesToHex(pair.pub || pair.publicKey));
@@ -452,7 +461,8 @@ function generateKeys() {
         buildRequestUi();
         setStatus('wsfed_call_status', 'Generated a ' + pqSpec.label + ' key ' +
                   'pair (hex, not PEM). ENVELOPED BINDING ONLY: this ' +
-                  'signature is ' + pqSpec.sigBytes + ' bytes, and the ' +
+                  'signature is ' + (pqSpec.sigBytes || 'up to ' +
+                    pqSpec.sigBytesMax) + ' bytes, and the ' +
                   'query-string binding would put it in the URL. NOTE this ' +
                   'key cannot decrypt an encrypted token on the response ' +
                   'page — that needs the RSA pair.');
@@ -669,8 +679,9 @@ function buildSignInUrl() {
       // See the section header on generateKeys(): arithmetic, not caution.
       throw new Error('The signed query-string binding puts the signature in ' +
           'the URL, and a ' + pqQuery.label + ' signature is ' +
-          pqQuery.sigBytes + ' bytes — roughly ' +
-          (Math.ceil(pqQuery.sigBytes / 3) * 4) + ' characters of base64 ' +
+          (pqQuery.sigBytes || pqQuery.sigBytesMax) + ' bytes — roughly ' +
+          (Math.ceil((pqQuery.sigBytes || pqQuery.sigBytesMax) / 3) * 4) +
+          ' characters of base64 ' +
           'before percent-encoding. Browsers, servers and everything between ' +
           'refuse a URL that long, and you would see a truncated request or ' +
           'a bare 414 rather than anything about a signature. Use the ' +

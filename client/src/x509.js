@@ -1413,6 +1413,15 @@ var KEY_USAGE_FAMILIES = {
     allowed: ['keyEncipherment'],
     map: { dataEncipherment: 'keyEncipherment',
            keyAgreement: 'keyEncipherment' }
+  },
+  // draft-ietf-lamps-pq-composite-kem-24 section 6.2: keyEncipherment MUST
+  // be the only usage, though half of the key is an ECDH or X25519 one.
+  'composite-ml-kem': {
+    label: 'Composite ML-KEM',
+    spec: 'draft-ietf-lamps-pq-composite-kem-24',
+    allowed: ['keyEncipherment'],
+    map: { dataEncipherment: 'keyEncipherment',
+           keyAgreement: 'keyEncipherment' }
   }
 };
 
@@ -1420,7 +1429,8 @@ var PQC_USAGE_FAMILY = {
   'ML-DSA': 'ml-dsa',
   'SLH-DSA': 'slh-dsa',
   'Composite ML-DSA': 'composite-ml-dsa',
-  'ML-KEM': 'ml-kem'
+  'ML-KEM': 'ml-kem',
+  'Composite ML-KEM': 'composite-ml-kem'
 };
 
 var SPKI_USAGE_FAMILY = {

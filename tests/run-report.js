@@ -5631,6 +5631,18 @@ function buildJobs() {
     script: "xmldsig_pqc.js",
     env: {},
   });
+  // COMPOSITE ML-DSA SIGNATURES AND COMPOSITE ML-KEM ENCRYPTION IN XML,
+  // under the five provisional identifiers rcbj/iya-sts#2696 shares with
+  // iya-sts (common/xmldsig.js's PROVISIONAL_XML_URIS). Pure node: RFC
+  // 10073's and draft-ietf-lamps-pq-composite-kem-24's own vectors, round
+  // trips through the pages' key doors, wrong-key refusals, the PKI page's
+  // composite ML-KEM certificates, and every menu saying "provisional".
+  jobs.push({
+    name: "Composite ML-DSA and ML-KEM in XML (provisional URIs, RFC 10073 " +
+          "and composite-kem-24 vectors, round trips, refusals)",
+    script: "xmldsig_composite.js",
+    env: {},
+  });
 
   // THE WS-TRUST RESPONSE'S MESSAGE SIGNATURE AND ITS TRUST (#639). A
   // pure-Node test of client/src/wss_verify.js and client/src/key_import.js,

@@ -340,13 +340,40 @@ function signingOptions(spec, keyText, pubText, signerFor, onKeyAdvanced,
 //
 // `kemFor` is xmldsig_pqc.js's, handed in for signingOptions()'s reason.
 // ---------------------------------------------------------------------------
+//
+// COMPOSITE ML-KEM (draft-ietf-lamps-pq-composite-kem-24, rcbj/iya-sts#2696)
+// goes the same way under its provisional URIs (common/xmldsig.js's
+// PROVISIONAL_XML_URIS): the key is pqc_x509.js's raw serialization — the
+// 64-octet ML-KEM seed and the traditional key — and the method is the one
+// whose registry entry names that key's algorithm. Its hex forms are the raw
+// serializations too, whose lengths collide with no ML-KEM length.
 var KEM_DK_BYTES = { 1632: 'ML-KEM-512', 2400: 'ML-KEM-768',
-                     3168: 'ML-KEM-1024' };
+                     3168: 'ML-KEM-1024',
+                     96: 'mlkem768-x25519-sha3-256',
+                     115: 'mlkem768-ecdh-p256-sha3-256',
+                     128: 'mlkem1024-ecdh-p384-sha3-256' };
 var KEM_EK_BYTES = { 800: 'ML-KEM-512', 1184: 'ML-KEM-768',
-                     1568: 'ML-KEM-1024' };
+                     1568: 'ML-KEM-1024',
+                     1216: 'mlkem768-x25519-sha3-256',
+                     1249: 'mlkem768-ecdh-p256-sha3-256',
+                     1665: 'mlkem1024-ecdh-p384-sha3-256' };
+
+function isKemFamily(family) {
+  log.debug("Entering isKemFamily(). " + family);
+  log.debug("Leaving isKemFamily().");
+  return family === 'ML-KEM' || family === 'Composite ML-KEM';
+}
 
 function kemUri(alg) {
   log.debug("Entering kemUri(). alg=" + alg);
+  var uris = Object.keys(xd.KEM_METHODS);
+  for (var i = 0; i < uris.length; i++) {
+    var spec = xd.KEM_METHODS[uris[i]];
+    if (spec.family === 'composite-mlkem' && sameAlg(spec.alg, alg)) {
+      log.debug("Leaving kemUri(). Composite, provisional.");
+      return uris[i];
+    }
+  }
   log.debug("Leaving kemUri().");
   return xd.XMLDSIG_MORE_2026 + String(alg).toLowerCase();
 }
@@ -385,9 +412,15 @@ function readKemPrivate(text, password) {
     log.debug("Caught in readKemPrivate(): " + e.message);
     decoded = null;
   }
-  if (!decoded || decoded.entry.family !== 'ML-KEM') {
+  if (!decoded || !isKemFamily(decoded.entry.family)) {
     log.debug("Leaving readKemPrivate(). Not an ML-KEM PKCS#8.");
     return null;
+  }
+  if (decoded.entry.family === 'Composite ML-KEM') {
+    // The raw composite serialization is what the composite KEM takes; the
+    // seed is expanded inside it, as the draft's KeyGen does.
+    log.debug("Leaving readKemPrivate(). " + decoded.alg + ", composite.");
+    return { alg: decoded.alg, dk: cbytes.asBytes(decoded.priv) };
   }
   var dk = decoded.expanded ||
     pqx.KEM_SIZES[decoded.alg].prim.keygen(decoded.priv).secretKey;
@@ -428,7 +461,7 @@ function readKemRecipient(text) {
     spkiDer = null;
   }
   var decoded = spkiDer ? pqx.decodeSpki(spkiDer) : null;
-  if (!decoded || decoded.entry.family !== 'ML-KEM') {
+  if (!decoded || !isKemFamily(decoded.entry.family)) {
     log.debug("Leaving readKemRecipient(). Not ML-KEM.");
     return null;
   }

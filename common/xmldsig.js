@@ -2611,11 +2611,21 @@ SIG_METHODS['http://www.w3.org/2001/04/xmldsig-more#hmac-sha512'] =
 //
 // WHAT IS NOT HERE, AND WHY. The draft's HashML-DSA pre-hashed variants have no
 // identifiers in it — section 3.3.15 says the PURE variant is what these URIs
-// name — so there is nothing to add. The composite ML-DSA + traditional
-// algorithms of draft-ietf-jose-pq-composite-sigs have no XML identifiers
-// anywhere, so they are absent rather than invented: an identifier this project
-// made up would be a signature nothing else on earth can verify, which is the
-// opposite of what a debugger is for.
+// name — so there is nothing to add.
+//
+// THE COMPOSITES ARE HERE NOW, UNDER PROVISIONAL IDENTIFIERS, BY rcbj'S
+// DECISION OF 2026-12-12 (rcbj/iya-sts#2696). Until that day this paragraph
+// said they were absent rather than invented, because no RFC or draft gives a
+// composite ML-DSA or a composite ML-KEM an XML identifier and an identifier
+// this project made up would verify against nothing else. That is still true
+// of everything outside this project and iya-sts. What changed is that the
+// two are each other's far end: iya-sts signs and encrypts with the same five
+// URIs (#2696), so the pair interoperates, and the identifiers are named in
+// this draft's own namespace and style so that the change when a standard
+// names them is a string. Every one of them is in PROVISIONAL_XML_URIS below,
+// marked `provisional: true`, and every menu that offers one says
+// "provisional / draft" — see that constant's comment for what must happen
+// when the standards catch up.
 //
 // THE CRYPTOGRAPHY IS INJECTED, exactly as it is for ECDSA and HMAC — see the
 // section header above. `opts.signer` / `opts.verifier` do the work;
@@ -2715,6 +2725,66 @@ SIG_METHODS[HSS_LMS_URI] =
   { family: 'hsslms', alg: 'HSS-LMS', hash: null, keyKind: 'hsslms',
     digestUri: SHA256_URI, postQuantum: true, draft: true, stateful: true,
     label: 'HSS/LMS (RFC 8554, STATEFUL — draft)' };
+
+// ===========================================================================
+// PROVISIONAL_XML_URIS — THE FIVE COMPOSITE IDENTIFIERS, AND THE ONLY PLACE
+// THEY ARE SPELLED.
+//
+// rcbj's decision of 2026-12-12 on rcbj/iya-sts#2696: composite ML-DSA
+// signatures (RFC 10073) and composite ML-KEM encryption
+// (draft-ietf-lamps-pq-composite-kem) in XML, under xmldsig-more-style URIs in
+// draft-eastlake-rfc9231bis-xmlsec-uris' namespace. NO STANDARD ASSIGNS ANY OF
+// THESE. They are the names this debugger and iya-sts agreed on, so a
+// document either one writes is readable by the other and by nothing else.
+//
+// **WHEN THE STANDARDS CATCH UP, CHANGE THEM HERE.** When an RFC or the
+// xmlsec-uris draft names an identifier for any of these algorithms, the value
+// below changes to it, `provisional` comes off the entries built from it, and
+// the old URI is kept only as a legacy reading (the legacy mode #2696's
+// decision 1 foresees, like iya-sts's PROVISIONAL_COSE for #2630) — and
+// iya-sts changes in the same release, or the two stop understanding each
+// other. Nothing else in this repository may write one of these strings:
+// tests/xmldsig_composite.js holds every menu and registry entry to this
+// constant.
+//
+// The key is the algorithm; the value is its URI.
+//   ML-DSA-65-ES384    RFC 10073 id-MLDSA65-ECDSA-P384-SHA512
+//   ML-DSA-87-ES384    RFC 10073 id-MLDSA87-ECDSA-P384-SHA512
+//   ML-KEM-768-X25519  draft-ietf-lamps-pq-composite-kem-24
+//                      id-MLKEM768-X25519-SHA3-256
+//   ML-KEM-768-P256    id-MLKEM768-ECDH-P256-SHA3-256
+//   ML-KEM-1024-P384   id-MLKEM1024-ECDH-P384-SHA3-256
+// ===========================================================================
+var PROVISIONAL_XML_URIS = Object.freeze({
+  'ML-DSA-65-ES384': XMLDSIG_MORE_2026 + 'ml-dsa-65-es384',
+  'ML-DSA-87-ES384': XMLDSIG_MORE_2026 + 'ml-dsa-87-es384',
+  'ML-KEM-768-X25519': XMLDSIG_MORE_2026 + 'ml-kem-768-x25519',
+  'ML-KEM-768-P256': XMLDSIG_MORE_2026 + 'ml-kem-768-p256',
+  'ML-KEM-1024-P384': XMLDSIG_MORE_2026 + 'ml-kem-1024-p384'
+});
+
+// The composite signatures. SignatureValue is RFC 10073's composite signature
+// — mldsaSig || a DER Ecdsa-Sig-Value — over the canonicalized SignedInfo
+// octets with an EMPTY application context, exactly what an X.509 composite
+// signs; the key is the RFC's raw serialization (an SPKI's BIT STRING, a
+// PKCS#8's OCTET STRING). `alg` is client/src/pqc_x509.js's id for it.
+// `sigBytes` is absent because the ECDSA half is DER, whose length varies;
+// `sigBytesMax` is ML-DSA's signature and the longest P-384 Ecdsa-Sig-Value
+// (104 bytes), for a page that warns about size. `pubBytes` is ML-DSA's
+// public key and the uncompressed P-384 point. The digest pairing is
+// SHA-512, RFC 10073's own pre-hash for both.
+[['ML-DSA-65-ES384', 'mldsa65-ecdsa-p384-sha512', 1952 + 97, 3309 + 104,
+  'ML-DSA-65 + ECDSA P-384 composite (RFC 10073 — provisional / draft URI)'],
+ ['ML-DSA-87-ES384', 'mldsa87-ecdsa-p384-sha512', 2592 + 97, 4627 + 104,
+  'ML-DSA-87 + ECDSA P-384 composite (RFC 10073 — provisional / draft URI)']
+].forEach(function (row) {
+  SIG_METHODS[PROVISIONAL_XML_URIS[row[0]]] = {
+    family: 'composite-mldsa', alg: row[1], hash: null, keyKind: 'composite',
+    digestUri: SHA512_URI, pubBytes: row[2], sigBytesMax: row[3],
+    postQuantum: true, draft: true, composite: true, provisional: true,
+    label: row[4]
+  };
+});
 
 // Every post-quantum SignatureMethod this engine knows, in the order they were
 // added above. Exported so that a menu is BUILT from this table rather than
@@ -2816,6 +2886,25 @@ var KEM_METHODS = {};
              row[4] + ' — draft)'
     };
   });
+});
+
+// The composite KEMs (draft-ietf-lamps-pq-composite-kem-24), under the
+// provisional identifiers above. Used exactly like ML-KEM: the CipherValue is
+// the composite ciphertext (mlkemCT || tradCT), and the content key is
+// derived from the composite shared secret by the same HKDF, written into the
+// document the same way. `alg` is client/src/pqc_x509.js's id for it.
+[['ML-KEM-768-X25519', 'mlkem768-x25519-sha3-256', 1184 + 32, 1088 + 32,
+  'ML-KEM-768 + X25519 composite (category 3 — provisional / draft URI)'],
+ ['ML-KEM-768-P256', 'mlkem768-ecdh-p256-sha3-256', 1184 + 65, 1088 + 65,
+  'ML-KEM-768 + ECDH P-256 composite (category 3 — provisional / draft URI)'],
+ ['ML-KEM-1024-P384', 'mlkem1024-ecdh-p384-sha3-256', 1568 + 97, 1568 + 97,
+  'ML-KEM-1024 + ECDH P-384 composite (category 5 — provisional / draft URI)']
+].forEach(function (row) {
+  KEM_METHODS[PROVISIONAL_XML_URIS[row[0]]] = {
+    family: 'composite-mlkem', alg: row[1], pubBytes: row[2], ctBytes: row[3],
+    secretBytes: 32, postQuantum: true, draft: true, composite: true,
+    provisional: true, label: row[4]
+  };
 });
 
 var KEM_URIS = Object.keys(KEM_METHODS);
@@ -4040,6 +4129,7 @@ module.exports = {
   // held to RFC 5869's own vectors in tests/xmldsig_pqc.js — a KDF is where
   // two implementations diverge silently.
   KEM_METHODS: KEM_METHODS,
+  PROVISIONAL_XML_URIS: PROVISIONAL_XML_URIS,
   KEM_URIS: KEM_URIS,
   kemMethod: kemMethod,
   HKDF_URI: HKDF_URI,

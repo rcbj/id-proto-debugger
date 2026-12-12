@@ -191,8 +191,15 @@ function uriFor(algName) {
 // ---------------------------------------------------------------------------
 function registryMatchesTheDraft() {
   log.info("D. the registry says what the draft says");
-  check("the registry holds sixteen post-quantum SignatureMethods",
-        xd.PQ_SIG_URIS.length === 16, xd.PQ_SIG_URIS.length + " found");
+  // Sixteen from the draft, and the two provisional composites of
+  // rcbj/iya-sts#2696, which tests/xmldsig_composite.js holds.
+  const fromDraft = xd.PQ_SIG_URIS.filter(function (uri) {
+    return !xd.SIG_METHODS[uri].provisional;
+  });
+  check("the registry holds sixteen post-quantum SignatureMethods from the " +
+        "draft", fromDraft.length === 16, fromDraft.length + " found");
+  check("and two provisional composite ones beside them",
+        xd.PQ_SIG_URIS.length === 18, xd.PQ_SIG_URIS.length + " in all");
   DRAFT.forEach(function (row) {
     const uri = NS + row[0];
     const spec = xd.SIG_METHODS[uri];
@@ -475,9 +482,9 @@ function mlKemEncryptsAndDecrypts() {
   });
   check("the registry holds three ML-KEM methods", mlKemUris.length === 3,
         String(mlKemUris.length));
-  check("and fifteen key-encapsulation methods in all — three from section " +
-        "3.6.9 and twelve from 3.6.10", xd.KEM_URIS.length === 15,
-        String(xd.KEM_URIS.length));
+  check("and eighteen key-encapsulation methods in all — three from " +
+        "section 3.6.9, twelve from 3.6.10 and three provisional composites",
+        xd.KEM_URIS.length === 18, String(xd.KEM_URIS.length));
   const sizes = { "ML-KEM-512": [800, 768], "ML-KEM-768": [1184, 1088],
                   "ML-KEM-1024": [1568, 1568] };
   mlKemUris.forEach(function (uri) {
@@ -598,19 +605,25 @@ function theMenuIsBuiltFromTheRegistry() {
   const select = doc.documentElement;
   const added = bridge.appendSignatureOptions(select, xd.SIG_METHODS,
                                               xd.PQ_SIG_URIS);
-  check("all sixteen post-quantum methods reach the menu", added === 16,
+  check("all eighteen post-quantum methods reach the menu", added === 18,
         String(added));
   const groups = select.getElementsByTagName("optgroup");
-  check("they go in one optgroup, not loose among the classical ones",
-        groups.length === 1);
-  check("whose label names the draft, because what separates them from the " +
-        "options above is how settled the identifier is",
-        groups.length === 1 &&
-        /rfc9231bis/.test(groups[0].getAttribute("label") || ""),
-        groups.length === 1 ? groups[0].getAttribute("label") : "");
+  check("they go in two optgroups, not loose among the classical ones",
+        groups.length === 2);
+  check("the first's label names the draft, because what separates them " +
+        "from the options above is how settled the identifier is",
+        groups.length === 2 &&
+        /rfc9231bis/.test(groups[0].getAttribute("label") || "") &&
+        groups[0].getElementsByTagName("option").length === 16,
+        groups.length ? groups[0].getAttribute("label") : "");
+  check("the second holds the two composites and says PROVISIONAL",
+        groups.length === 2 &&
+        /provisional/i.test(groups[1].getAttribute("label") || "") &&
+        groups[1].getElementsByTagName("option").length === 2,
+        groups.length === 2 ? groups[1].getAttribute("label") : "");
   const options = select.getElementsByTagName("option");
   check("the classical option that was already there is untouched",
-        options.length === 17 && options[0].getAttribute("value") === "a",
+        options.length === 19 && options[0].getAttribute("value") === "a",
         options.length + " options");
   // Every generated option carries the URI in its title: the label names the
   // algorithm, and the thing that goes into SignedInfo is the identifier.
@@ -622,14 +635,14 @@ function theMenuIsBuiltFromTheRegistry() {
       titled++;
     }
   }
-  check("each one carries its URI as the tooltip", titled === 16,
+  check("each one carries its URI as the tooltip", titled === 18,
         String(titled));
   // IDEMPOTENT. A page that initialises twice must not offer thirty-two.
   const again = bridge.appendSignatureOptions(select, xd.SIG_METHODS,
                                               xd.PQ_SIG_URIS);
   check("calling it twice adds nothing the second time", again === 0);
-  check("and the menu still holds seventeen",
-        select.getElementsByTagName("option").length === 17);
+  check("and the menu still holds nineteen",
+        select.getElementsByTagName("option").length === 19);
   // No element, no crash: a page that does not have the menu is not an error.
   check("a page with no such menu is not an error",
         bridge.appendSignatureOptions(null, xd.SIG_METHODS,

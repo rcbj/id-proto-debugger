@@ -1417,10 +1417,14 @@ function recipientCertificate(doc, expr) {
 // expected (bare base64). Each EncryptedKey's KeyInfo is read the ways a
 // WS-Security answer names its recipient: an inline ds:X509Certificate, a
 // #ThumbprintSHA1 KeyIdentifier (iya-sts's announce(), BSP R5426), or a
-// Reference to a BinarySecurityToken. Anything else (issuer and serial, a
-// key agreement, a KEM) is reported as not decidable here rather than
-// guessed. `thumbprint(certB64)` is wss_verify.thumbprintB64.
-function recipientRows(doc, certB64, thumbprint, label) {
+// Reference to a BinarySecurityToken — and, for a KEM (ML-KEM, or a
+// composite ML-KEM under rcbj/iya-sts#2696's provisional URIs), the
+// dsig11:DEREncodedKeyValue common/xmldsig.js writes, compared with the
+// expected certificate's key when `publicKeyOf` is given. Anything else
+// (issuer and serial, a key agreement) is reported as not decidable here
+// rather than guessed. `thumbprint(certB64)` is wss_verify.thumbprintB64 and
+// `publicKeyOf(certB64)` wss_verify.publicKeyB64.
+function recipientRows(doc, certB64, thumbprint, label, publicKeyOf) {
   log.debug("Entering recipientRows().");
   var rows = [];
   if (!doc || !certB64) {
@@ -1447,7 +1451,24 @@ function recipientRows(doc, certB64, thumbprint, label) {
                                              'KeyIdentifier')[0] : null;
     var ref = ki ? ki.getElementsByTagNameNS(PREFIXES.wsse, 'Reference')[0]
       : null;
-    if (cert) {
+    var dek = ki ? ki.getElementsByTagNameNS('*', 'DEREncodedKeyValue')[0]
+      : null;
+    var expectedKey = null;
+    if (dek && typeof publicKeyOf === 'function') {
+      try {
+        expectedKey = publicKeyOf(want);
+      } catch (e) {
+        log.debug("Caught in recipientRows(): " + e.message);
+        expectedKey = null;
+      }
+    }
+    if (dek && expectedKey) {
+      var held = String(dek.textContent || '').replace(/\s+/g, '');
+      var same = held === expectedKey.raw || held === expectedKey.spki;
+      rows.push({ check: 'Encrypted to (' + name + ')', actual: same
+        ? 'the expected certificate\'s key (DEREncodedKeyValue)'
+        : 'another key (DEREncodedKeyValue)', ok: same });
+    } else if (cert) {
       var got = String(cert.textContent || '').replace(/\s+/g, '');
       rows.push({ check: 'Encrypted to (' + name + ')', actual: got === want
         ? 'the expected certificate (inline X509Certificate)'
@@ -1480,7 +1501,8 @@ function recipientRows(doc, certB64, thumbprint, label) {
     } else {
       rows.push({ check: 'Encrypted to (' + name + ')',
                   actual: 'named in a way this page does not compare (' +
-                    (ki ? 'issuer and serial, a key agreement or a KEM'
+                    (ki ? 'issuer and serial, a key agreement, or a KEM ' +
+                          'key with no certificate to compare it with'
                         : 'no KeyInfo') + ')', ok: null });
     }
   }
@@ -1702,8 +1724,10 @@ function expectedRecipient(expect, requestDoc) {
 }
 
 // The whole report the response page draws: the checks, with the
-// recipient's rows. `thumbprint` is wss_verify.thumbprintB64.
-function protectionReport(input, thumbprint) {
+// recipient's rows. `thumbprint` is wss_verify.thumbprintB64 and
+// `publicKeyOf` wss_verify.publicKeyB64 (optional: without it a KEM
+// recipient is reported as not compared).
+function protectionReport(input, thumbprint, publicKeyOf) {
   log.debug("Entering protectionReport().");
   var i = input || {};
   var e = i.expect || {};
@@ -1713,7 +1737,8 @@ function protectionReport(input, thumbprint) {
     recipient = who.error
       ? [{ check: 'Encrypted to', expected: who.label,
            actual: 'not checked: ' + who.error, ok: null }]
-      : recipientRows(i.receivedDoc, who.certB64, thumbprint, who.label);
+      : recipientRows(i.receivedDoc, who.certB64, thumbprint, who.label,
+                      publicKeyOf);
   }
   var rows = checkResponse({ receivedDoc: i.receivedDoc,
                              decryptedDoc: i.decryptedDoc,
