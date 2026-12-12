@@ -306,6 +306,12 @@ function convParams(desc) {
 // these bytes under a JOSE `alg` would produce a JWK that reads as valid
 // everywhere and verifies nowhere. The Digital Signature page's composite pane
 // is where a JOSE composite key comes from.
+//
+// A COMPOSITE ML-KEM KEY IS REFUSED FOR THE SAME REASON (rcbj/iya-sts#2696).
+// Its bytes are draft-ietf-lamps-pq-composite-kem-24's, and its id is an
+// X.509 name, not a JOSE "alg": an AKP JWK carrying it would name an
+// algorithm no JOSE implementation registers, and the JOSE composite KEM
+// draft this build speaks on the JWE page is a different construction.
 function pqcAlgIdFromPem(pem, which) {
   log.debug("Entering pqcAlgIdFromPem(). which=" + which);
   var der = new Uint8Array(pemToDer(pem));
@@ -323,6 +329,13 @@ function pqcAlgIdFromPem(pem, which) {
                     'under a JOSE "alg" would produce a JWK that verifies ' +
                     'nowhere. Export it as PEM or DER, or use the Digital ' +
                     'Signature page for the JOSE composite.');
+  }
+  if (read.entry.family === 'Composite ML-KEM') {
+    log.debug("Leaving pqcAlgIdFromPem(). Composite KEM refused.");
+    throw new Error('A composite ML-KEM key has no JWK form here: its id ' +
+                    'and its bytes are the LAMPS X.509 ones, which no JOSE ' +
+                    '"alg" names, and the JOSE composite KEM is a different ' +
+                    'construction. Export it as PEM or DER.');
   }
   log.debug("Leaving pqcAlgIdFromPem().");
   return read;

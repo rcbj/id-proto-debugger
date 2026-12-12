@@ -74,6 +74,7 @@ function clientModule(name) {
 
 const keys = clientModule("key_material.js");
 const x509 = clientModule("x509.js");
+const pqx = clientModule("pqc_x509.js");
 const oracle = require("./openssl35.js");
 
 // The post-quantum algorithms this file's MATRIX uses, rather than all
@@ -85,7 +86,29 @@ const oracle = require("./openssl35.js");
 // ENCODING is covered certificate by certificate in tests/pki_pqc_x509.js, and
 // generation below still covers all of them.
 const POST_QUANTUM_SAMPLE = ["ml-dsa-44", "slh-dsa-sha2-128f", "ml-kem-768",
-                             "mldsa44-ecdsa-p256-sha256"];
+                             "mldsa44-ecdsa-p256-sha256",
+                             "mlkem768-x25519-sha3-256"];
+
+// The two composite families (RFC 10073's signatures and
+// draft-ietf-lamps-pq-composite-kem-24's key establishment): no released
+// OpenSSL implements either, so wherever OpenSSL is the oracle for the pure
+// algorithms, a composite is held to this build's own reading instead and
+// OpenSSL is required to REFUSE it rather than read it as something else.
+function isComposite(desc) {
+  log.debug("Entering isComposite().");
+  const yes = desc.family === "Composite ML-DSA" ||
+      desc.family === "Composite ML-KEM";
+  log.debug("Leaving isComposite(). " + yes);
+  return yes;
+}
+
+function pemDer(pem) {
+  log.debug("Entering pemDer().");
+  const out = new Uint8Array(Buffer.from(String(pem)
+      .replace(/-----[^-]+-----/g, "").replace(/\s+/g, ""), "base64"));
+  log.debug("Leaving pemDer().");
+  return out;
+}
 
 function isPqc(algId) {
   log.debug("Entering isPqc(). alg=" + algId);
@@ -264,16 +287,40 @@ async function aPostQuantumKeyIsWhatOpensslReadsBack(algId, pair) {
   assert.strictEqual(privateDesc.id, algId,
     algId + ": its own private key reads back as " +
     (privateDesc && privateDesc.id));
+  if (desc.family === "Composite ML-KEM") {
+    // OpenSSL IS NOT THE ORACLE HERE: 3.5 implements ML-KEM but not
+    // draft-ietf-lamps-pq-composite-kem, so it cannot say whether these bytes
+    // are a key of that algorithm. What can be checked without it is that
+    // the public half is the one the private half derives, and that the pair
+    // works: an encapsulation to the public key opens with the private one.
+    // (tests/xmldsig_composite.js holds the same code to the draft's own
+    // Appendix G vectors, which is the independent reading.)
+    const pub = pqx.decodeSpki(pemDer(pair.publicPem));
+    const priv = pqx.decodePkcs8(pemDer(pair.privatePem));
+    assert.ok(pub && priv && pub.alg === algId && priv.alg === algId,
+      algId + ": the SPKI or PKCS#8 does not decode as " + algId);
+    assert.strictEqual(
+      Buffer.from(pqx.publicFromPrivate(algId, priv.priv)).toString("hex"),
+      Buffer.from(pub.pub).toString("hex"),
+      algId + ": the public key is not the private key's own public half");
+    const enc = pqx.compositeKemEncapsulate(algId, pub.pub);
+    assert.strictEqual(
+      Buffer.from(pqx.compositeKemDecapsulate(algId, enc.ciphertext,
+          priv.priv)).toString("hex"),
+      Buffer.from(enc.sharedSecret).toString("hex"),
+      algId + ": an encapsulation to the public key does not open with the " +
+      "private key");
+  }
   if (!oracle.available()) {
     log.warn(algId + ": " + oracle.unavailableReason());
     log.debug("Leaving aPostQuantumKeyIsWhatOpensslReadsBack(). Skipped.");
     return;
   }
-  if (desc.family === "Composite ML-DSA") {
+  if (isComposite(desc)) {
     assert.strictEqual(oracle.keyTypeOf(pair.publicPem), null,
       algId + ": OpenSSL read a composite key as something — if a release " +
-      "has implemented draft-ietf-lamps-pq-composite-sigs, this test should " +
-      "start asking it rather than asserting ignorance");
+      "has implemented the composite drafts, this test should start asking " +
+      "it rather than asserting ignorance");
     log.debug("Leaving aPostQuantumKeyIsWhatOpensslReadsBack(). Composite.");
     return;
   }
@@ -319,8 +366,8 @@ function postQuantumPemIsReadable(algId, label, file, password) {
     return;
   }
   const text = fs.readFileSync(file, "utf8");
-  if (keys.keyAlg(algId).family === "Composite ML-DSA") {
-    // No released OpenSSL implements the composite draft, so the check is
+  if (isComposite(keys.keyAlg(algId))) {
+    // No released OpenSSL implements the composite drafts, so the check is
     // that the bundle is otherwise well formed: the three PEM blocks are
     // there and the certificate — whose own encoding is ordinary DER — is
     // readable by the 3.0 binary.
@@ -344,7 +391,21 @@ function postQuantumDerIsReadable(algId, label, privFile, pubFile, password) {
     log.debug("Leaving postQuantumDerIsReadable(). Skipped.");
     return;
   }
-  if (keys.keyAlg(algId).family === "Composite ML-DSA") {
+  if (isComposite(keys.keyAlg(algId))) {
+    // This build's own decoder reads the DER instead (OpenSSL has neither
+    // composite), and OpenSSL must refuse the public key.
+    const privDer = new Uint8Array(fs.readFileSync(privFile));
+    if (!password) {
+      const p8 = pqx.decodePkcs8(privDer);
+      assert.ok(p8 && p8.alg === algId,
+        label + ": this build does not read its own DER private key");
+    }
+    const spki = pqx.decodeSpki(new Uint8Array(fs.readFileSync(pubFile)));
+    assert.ok(spki && spki.alg === algId,
+      label + ": this build does not read its own DER public key");
+    assert.strictEqual(oracle.keyTypeOf({ key: fs.readFileSync(pubFile),
+                                          format: "der", type: "spki" }),
+      null, label + ": OpenSSL read a composite DER key as something");
     log.debug("Leaving postQuantumDerIsReadable(). Composite.");
     return;
   }
@@ -386,8 +447,7 @@ async function everyFormatIsReadableByOpenssl() {
         // And so is a JWK of a COMPOSITE key, for a reason that is not a
         // limitation: the LAMPS serialization this build writes and the JOSE
         // one a JWK would be read as are different bytes for the same key.
-        if (format === "jwk" &&
-            keys.keyAlg(algId).family === "Composite ML-DSA") {
+        if (format === "jwk" && isComposite(keys.keyAlg(algId))) {
           await refuses({ format: "jwk", privatePem: pair.privatePem,
                          publicPem: pair.publicPem, desc: desc,
                          password: password },
@@ -789,7 +849,7 @@ async function pemAndJwkConvertBothWays() {
 // gap in it — see the note in key_material.js.
 async function akpJwksConvertBothWays(algId, pair, desc) {
   log.debug("Entering akpJwksConvertBothWays(). alg=" + algId);
-  if (desc.family === "Composite ML-DSA") {
+  if (isComposite(desc)) {
     let threw = null;
     try {
       await keys.pubToJwk(pair.publicPem, desc);
