@@ -269,8 +269,14 @@ function substitute(doc, target, plaintext) {
   nodes.forEach(function (n) {
     var imported = doc.importNode(n, true);
     parent.insertBefore(imported, target);
-    if (!first && imported.nodeType === 1) {
-      first = imported;
+    if (imported.nodeType === 1) {
+      // Marked as restored from ciphertext, so the page's protection
+      // checks (wstrust_protection.js wasRestored()) can tell an element
+      // that arrived encrypted from one that arrived in the clear.
+      imported._wstRestored = true;
+      if (!first) {
+        first = imported;
+      }
     }
   });
   parent.removeChild(target);
@@ -280,8 +286,9 @@ function substitute(doc, target, plaintext) {
 
 // Open every EncryptedData in a SOAP message and put each plaintext back where
 // its ciphertext stood. `keyOpts` is decryptXml()'s ({ privateKeyPem } or a
-// KEM's). Returns { xml, opened: [{ where, id, type, element }], errors[] };
-// `xml` is the message with everything that opened replaced, and a failure is
+// KEM's). Returns { xml, doc, opened: [{ where, id, type, element }],
+// errors[] }; `doc` is the opened document with each restored element marked
+// `_wstRestored`, and `xml` is the message with everything that opened replaced, and a failure is
 // recorded and left encrypted rather than thrown, so a page can show what did
 // open.
 function decryptMessage(xml, keyOpts) {
@@ -335,8 +342,8 @@ function decryptMessage(xml, keyOpts) {
   }
   log.debug("Leaving decryptMessage(). opened=" + opened.length +
             " errors=" + errors.length);
-  return { xml: new XMLSerializer().serializeToString(doc), opened: opened,
-           errors: errors };
+  return { xml: new XMLSerializer().serializeToString(doc), doc: doc,
+           opened: opened, errors: errors };
 }
 
 function isInside(node, ancestor) {

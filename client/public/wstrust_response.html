@@ -90,6 +90,12 @@
   <div id="wst_msg_sig_details"></div>
 </fieldset>
 
+<fieldset class="saml-pane" id="pane_protection_checks">
+  <legend>Protection Checks (expected vs. received)</legend>
+  <p class="saml-note">What the WS-Trust Test Tools page said this answer should carry (<em>Response Protection</em> there: the expected signing and encryption maps, the protection order, the algorithms and the recipient) held to what arrived. Each expression of the expected signing map must select only elements covered by a Reference of the verified signature; each of the expected encryption map only elements that arrived encrypted — so the encryption rows are decided after <strong>Decrypt</strong>. A mismatch is shown here and nothing else: the response is still decrypted and displayed.</p>
+  <div id="wst_protection_checks"></div>
+</fieldset>
+
 <fieldset class="saml-pane">
   <legend>Issued Token</legend>
   <div class="saml-tab">

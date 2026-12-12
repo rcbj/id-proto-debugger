@@ -83,8 +83,14 @@ function escapeHtml(s) {
 function newEntryId() {
   log.debug("Entering newEntryId().");
   log.debug("Leaving newEntryId().");
+  // The suffix is from the platform's CSPRNG: an entry id is no secret,
+  // but it is carried with the request into localStorage and the response
+  // page, and CodeQL (js/insecure-randomness) follows it from there into
+  // the certificate checks; Math.random() is not used here for that reason.
+  var bytes = new Uint32Array(1);
+  globalThis.crypto.getRandomValues(bytes);
   return 'op' + Date.now().toString(36) +
-      Math.floor(Math.random() * 1e6).toString(36);
+      (bytes[0] % 1e6).toString(36);
 }
 
 // `classes` is the caller's { ok, bad, pending }; the defaults are the SAML

@@ -1,0 +1,696 @@
+{
+ "source": "iya-sts 26df8fd72: ws-trust/web_ws_protection.ts, ws_encryption.ts select(), admin-ui/web_wstrust_protection.ts",
+ "vectors": {
+  "prefixes": {
+   "soap": "http://schemas.xmlsoap.org/soap/envelope/",
+   "soap11": "http://schemas.xmlsoap.org/soap/envelope/",
+   "soap12": "http://www.w3.org/2003/05/soap-envelope",
+   "wsse": "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd",
+   "wsse11": "http://docs.oasis-open.org/wss/oasis-wss-wssecurity-secext-1.1.xsd",
+   "wsu": "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd",
+   "wst": "http://docs.oasis-open.org/ws-sx/ws-trust/200512",
+   "wst14": "http://docs.oasis-open.org/ws-sx/ws-trust/200802",
+   "wst2005": "http://schemas.xmlsoap.org/ws/2005/02/trust",
+   "wst2004": "http://schemas.xmlsoap.org/ws/2004/04/trust",
+   "wsa": "http://www.w3.org/2005/08/addressing",
+   "wsa2004": "http://schemas.xmlsoap.org/ws/2004/08/addressing",
+   "saml": "urn:oasis:names:tc:SAML:2.0:assertion",
+   "saml11": "urn:oasis:names:tc:SAML:1.0:assertion",
+   "ds": "http://www.w3.org/2000/09/xmldsig#",
+   "xenc": "http://www.w3.org/2001/04/xmlenc#",
+   "wsp": "http://schemas.xmlsoap.org/ws/2004/09/policy"
+  },
+  "presets": {
+   "wstrustEncryptRequestElements": {
+    "body": [
+     "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+    ],
+    "header": [
+     "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+    ]
+   },
+   "wstrustEncryptResponseElements": {
+    "body": [
+     "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+    ],
+    "header": [
+     "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+    ]
+   },
+   "wstrustSignRequestElements": {
+    "body": [
+     "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+    ],
+    "header": [
+     "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+    ]
+   },
+   "wstrustSignResponseElements": {
+    "body": [
+     "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+    ],
+    "header": [
+     "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+    ]
+   }
+  },
+  "select": {
+   "sample": [
+    [
+     13
+    ],
+    [
+     14
+    ],
+    [
+     2,
+     3,
+     4,
+     6
+    ],
+    [
+     8
+    ],
+    [],
+    [
+     2
+    ],
+    [
+     6
+    ],
+    [
+     5,
+     17
+    ],
+    "refused",
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     2,
+     3,
+     4,
+     6,
+     7
+    ],
+    [
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20
+    ],
+    [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20
+    ],
+    [
+     1,
+     13
+    ],
+    [
+     15
+    ],
+    [],
+    [],
+    [
+     2
+    ],
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    [
+     0,
+     7
+    ],
+    "refused"
+   ],
+   "soap11Default": [
+    [
+     13
+    ],
+    [
+     14
+    ],
+    [
+     2,
+     3,
+     4,
+     5
+    ],
+    [
+     8
+    ],
+    [],
+    [],
+    [],
+    [
+     19
+    ],
+    "refused",
+    [
+     6
+    ],
+    [
+     6
+    ],
+    [
+     6
+    ],
+    [],
+    [],
+    [
+     2,
+     3,
+     4,
+     5
+    ],
+    [],
+    [],
+    [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19
+    ],
+    [
+     1,
+     13
+    ],
+    [],
+    [],
+    [
+     5,
+     6
+    ],
+    [
+     2
+    ],
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    [
+     7
+    ],
+    "refused"
+   ],
+   "soap12Prefixed": [
+    [
+     13
+    ],
+    [
+     14
+    ],
+    [
+     2,
+     3,
+     4,
+     5
+    ],
+    [
+     8
+    ],
+    [],
+    [
+     2
+    ],
+    [
+     4
+    ],
+    [
+     19
+    ],
+    "refused",
+    [
+     6
+    ],
+    [
+     6
+    ],
+    [
+     6
+    ],
+    [],
+    [
+     5
+    ],
+    [],
+    [
+     2,
+     3,
+     5,
+     7
+    ],
+    [
+     14,
+     15,
+     16,
+     17,
+     18,
+     19
+    ],
+    [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19
+    ],
+    [
+     1,
+     13
+    ],
+    [
+     17
+    ],
+    [],
+    [
+     5,
+     6
+    ],
+    [
+     2
+    ],
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    [
+     0,
+     7
+    ],
+    "refused"
+   ],
+   "decoy": [
+    [
+     4
+    ],
+    [
+     5
+    ],
+    [
+     2,
+     3
+    ],
+    [],
+    [],
+    [],
+    [
+     3
+    ],
+    [],
+    "refused",
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     2,
+     3
+    ],
+    [
+     5
+    ],
+    [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    [
+     1,
+     4
+    ],
+    [],
+    [],
+    [],
+    [],
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    "refused",
+    [
+     0
+    ],
+    "refused"
+   ]
+  },
+  "toggles": {
+   "wst_encrypt_request_elements": [
+    [
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ]
+   ],
+   "wst_expect_encrypt_response_elements": [
+    [
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ]
+   ],
+   "wst_sign_request_elements": [
+    [
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ]
+   ],
+   "wst_expect_sign_response_elements": [
+    [
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body",
+      "/soap11:Envelope/soap11:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')] | /soap12:Envelope/soap12:Header/*[not(local-name()='Security' and namespace-uri()='http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd')]"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ]
+    ],
+    [
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body"
+     ],
+     [
+      "/soap12:Envelope/soap12:Header/wsa:Action"
+     ]
+    ]
+   ]
+  },
+  "paths": {
+   "sample": [
+    "/soap12:Envelope",
+    "/soap12:Envelope/soap12:Header",
+    "/soap12:Envelope/soap12:Header/wsa:Action",
+    "/soap12:Envelope/soap12:Header/wsa:MessageID",
+    "/soap12:Envelope/soap12:Header/wsa:ReplyTo",
+    "/soap12:Envelope/soap12:Header/wsa:ReplyTo/wsa:Address",
+    "/soap12:Envelope/soap12:Header/wsa:To",
+    "/soap12:Envelope/soap12:Header/wsse:Security",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp/wsu:Created",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp/wsu:Expires",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsse:UsernameToken",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsse:UsernameToken/wsse:Username",
+    "/soap12:Envelope/soap12:Body",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wsp:AppliesTo",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wsp:AppliesTo/wsa:EndpointReference",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wsp:AppliesTo/wsa:EndpointReference/wsa:Address",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wst:KeyType",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wst:RequestType",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wst:TokenType"
+   ],
+   "soap11Default": [
+    "/soap11:Envelope",
+    "/soap11:Envelope/soap11:Header",
+    "/soap11:Envelope/soap11:Header/wsa:Action",
+    "/soap11:Envelope/soap11:Header/wsa:MessageID",
+    "/soap11:Envelope/soap11:Header/wsa:To",
+    "/soap11:Envelope/soap11:Header/*[local-name()='Custom' and namespace-uri()='urn:custom']",
+    "/soap11:Envelope/soap11:Header/*[local-name()='Custom' and namespace-uri()='urn:custom']/*[local-name()='Inner' and namespace-uri()='urn:custom']",
+    "/soap11:Envelope/soap11:Header/wsse:Security",
+    "/soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp",
+    "/soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp/wsu:Created",
+    "/soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp/wsu:Expires",
+    "/soap11:Envelope/soap11:Header/wsse:Security/wsse:UsernameToken",
+    "/soap11:Envelope/soap11:Header/wsse:Security/wsse:UsernameToken/wsse:Username",
+    "/soap11:Envelope/soap11:Body",
+    "/soap11:Envelope/soap11:Body/wst:RequestSecurityToken",
+    "/soap11:Envelope/soap11:Body/wst:RequestSecurityToken/wst:TokenType",
+    "/soap11:Envelope/soap11:Body/wst:RequestSecurityToken/wst:RequestType",
+    "/soap11:Envelope/soap11:Body/wst:RequestSecurityToken/wsp:AppliesTo",
+    "/soap11:Envelope/soap11:Body/wst:RequestSecurityToken/wsp:AppliesTo/wsa:EndpointReference",
+    "/soap11:Envelope/soap11:Body/wst:RequestSecurityToken/wsp:AppliesTo/wsa:EndpointReference/wsa:Address"
+   ],
+   "soap12Prefixed": [
+    "/soap12:Envelope",
+    "/soap12:Envelope/soap12:Header",
+    "/soap12:Envelope/soap12:Header/wsa:Action",
+    "/soap12:Envelope/soap12:Header/wsa:MessageID",
+    "/soap12:Envelope/soap12:Header/wsa:To",
+    "/soap12:Envelope/soap12:Header/*[local-name()='Custom' and namespace-uri()='urn:custom']",
+    "/soap12:Envelope/soap12:Header/*[local-name()='Custom' and namespace-uri()='urn:custom']/*[local-name()='Inner' and namespace-uri()='urn:custom']",
+    "/soap12:Envelope/soap12:Header/wsse:Security",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp/wsu:Created",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp/wsu:Expires",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsse:UsernameToken",
+    "/soap12:Envelope/soap12:Header/wsse:Security/wsse:UsernameToken/wsse:Username",
+    "/soap12:Envelope/soap12:Body",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wst:TokenType",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wst:RequestType",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wsp:AppliesTo",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wsp:AppliesTo/wsa:EndpointReference",
+    "/soap12:Envelope/soap12:Body/wst:RequestSecurityToken/wsp:AppliesTo/wsa:EndpointReference/wsa:Address"
+   ],
+   "decoy": [
+    "/soap12:Envelope",
+    "/soap12:Envelope/soap12:Header",
+    "/soap12:Envelope/soap12:Header/*[local-name()='Action' and namespace-uri()='urn:not-addressing']",
+    "/soap12:Envelope/soap12:Header/wsa:To",
+    "/soap12:Envelope/soap12:Body",
+    "/soap12:Envelope/soap12:Body/e"
+   ]
+  },
+  "merged": [
+   {
+    "values": [
+     "/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body",
+     "/soap12:Envelope/soap12:Header/wsa:Action",
+     "/soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp | /soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp"
+    ],
+    "added": 1
+   },
+   {
+    "values": [
+     "/soap12:Envelope/soap12:Header/wsa:Action"
+    ],
+    "added": 1
+   },
+   null
+  ]
+ }
+}

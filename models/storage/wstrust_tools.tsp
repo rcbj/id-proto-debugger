@@ -61,6 +61,39 @@ model WstrustToolsKeys {
   wstrust_wst_encrypt_request: unknown;
 
   @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_encrypt_request_elements: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_accept_unnamed_encrypted: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_enc_cert: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_enc_data_alg: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_enc_key_alg: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_encrypt_response: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_encrypt_response_elements: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_protection_order: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_recipient_xpath: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_sign_response: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_expect_sign_response_elements: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
   wstrust_wst_key_bits: unknown;
 
   @storageKey(#{ area: "local", class: "ordinary" })
@@ -95,6 +128,9 @@ model WstrustToolsKeys {
 
   @storageKey(#{ area: "local", class: "ordinary" })
   wstrust_wst_sign_request: unknown;
+
+  @storageKey(#{ area: "local", class: "ordinary" })
+  wstrust_wst_sign_request_elements: unknown;
 
   @storageKey(#{ area: "local", class: "ordinary" })
   wstrust_wst_sign_timestamp: unknown;

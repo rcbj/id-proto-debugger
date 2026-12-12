@@ -1299,7 +1299,7 @@ function encryptXml(xml, opts) {
 // this is unit-testable against an external verifier (xml-crypto).
 //
 // opts: { privateKeyPem, certPem, sigAlg, signTimestamp, signHeaders,
-//         keyReference }
+//         keyReference, selectTargets }
 //
 // keyReference says how the signature names its certificate:
 //
@@ -1334,6 +1334,16 @@ function firstByLocal(root, name) {
   var els = root.getElementsByTagNameNS('*', name);
   log.debug("Leaving firstByLocal().");
   return els && els.length ? els[0] : null;
+}
+// The id a Reference names an element by: wsu:Id first, then the SAML
+// spellings (ID, AssertionID) and Id. '' when it carries none.
+function referenceIdOf(el) {
+  log.debug("Entering referenceIdOf().");
+  var id = el.getAttributeNS(WSU_NS, 'Id') || el.getAttribute('wsu:Id') ||
+      el.getAttribute('ID') || el.getAttribute('AssertionID') ||
+      el.getAttribute('Id') || '';
+  log.debug("Leaving referenceIdOf().");
+  return id;
 }
 function signWsSecurity(soapXml, opts) {
   log.debug("Entering signWsSecurity().");
@@ -1377,8 +1387,31 @@ function signWsSecurity(soapXml, opts) {
 
   var targets = [];
   var body = firstByLocal(doc, 'Body');
-  if (body) targets.push(body);
-  if (opts.signTimestamp) {
+  // opts.selectTargets(doc): THE SIGNING MAP (client/src/wstrust_protection.js
+  // signTargets()) chooses every element referenced, in order, in place of
+  // the Body/signTimestamp/signHeaders rules below. An element with no id is
+  // given a wsu:Id here (`hdr-` for a header block, `id-` otherwise); one
+  // that carries an id already keeps it, so a SAML assertion's own enveloped
+  // signature is not broken by an attribute added under it. The security
+  // header itself is never a target.
+  if (typeof opts.selectTargets === 'function') {
+    targets = opts.selectTargets(doc) || [];
+    targets.forEach(function (t) {
+      if (t === security) {
+        throw new Error('The wsse:Security header holds the signature and ' +
+            'cannot be signed whole.');
+      }
+      if (!referenceIdOf(t)) {
+        var inHeader = t.parentNode && t.parentNode.localName === 'Header' &&
+            t.parentNode.parentNode === doc.documentElement;
+        t.setAttributeNS(WSU_NS, 'wsu:Id', (inHeader ? 'hdr-' : 'id-') +
+            forge.util.bytesToHex(forge.random.getBytesSync(8)));
+      }
+    });
+  } else {
+    if (body) targets.push(body);
+  }
+  if (!opts.selectTargets && opts.signTimestamp) {
     var ts = firstByLocal(doc, 'Timestamp');
     if (ts) targets.push(ts);
   }
@@ -1387,7 +1420,7 @@ function signWsSecurity(soapXml, opts) {
   // each by a wsu:Id given here when it has none — what an STS whose
   // signing policy names the SOAP Header (sp:SignedParts' sp:Header, or an
   // XPath per block) requires of the request.
-  if (opts.signHeaders) {
+  if (!opts.selectTargets && opts.signHeaders) {
     var header = null;
     var top = doc.documentElement.firstChild;
     while (top) {
@@ -1411,7 +1444,7 @@ function signWsSecurity(soapXml, opts) {
   }
 
   var refs = targets.map(function (t) {
-    var id = t.getAttributeNS(WSU_NS, 'Id') || t.getAttribute('wsu:Id') || '';
+    var id = referenceIdOf(t);
     var digest = digestBase64(canonicalize(t), spec.md);
     return '<ds:Reference URI="#' + id + '">' +
       '<ds:Transforms><ds:Transform Algorithm="' + C14N_EXCLUSIVE +
