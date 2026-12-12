@@ -1021,6 +1021,9 @@ COPY tests/wstrust_key_formats.js ./
 # own TypeScript because that tree is not in this image.
 COPY tests/wstrust_xpath_maps.js tests/wstrust_xpath_iya_vectors.json \
      tests/wstrust_xpath_page.js ./
+# The response page's Token Details and the next hop's token (#669): the
+# module and both pages from /usr/src/source-tree, as the job above.
+COPY tests/wstrust_delegation_details.js ./
 # FrodoKEM against the reference implementation's own Known Answer Tests. The
 # SUBJECT needs no flat copy — client/src/frodokem.js is in the tree `COPY
 # client/src` stages — but the VECTORS are data beside the test and their
