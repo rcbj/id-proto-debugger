@@ -400,6 +400,37 @@ textarea.krb-field {
   word-break: break-all;
 }
 
+/* One chip per ticket flag (#670), so `forwardable` and `ok-as-delegate` can
+ * be pointed at one at a time; the three a delegation turns on are marked. */
+.krb-flags { margin: 2px 0 0 0; }
+.krb-flag {
+  display: inline-block;
+  margin: 0 4px 2px 0;
+  padding: 0 5px;
+  border: 1px solid #bbb;
+  border-radius: 3px;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: #333;
+  background: #f7f7f7;
+}
+.krb-flag.krb-flag-key {
+  border-color: #2a6f2a;
+  color: #1e4f1e;
+  background: #e6f2e6;
+  font-weight: bold;
+}
+
+/* The delegation page's service keytabs (#670): one row per acting service. */
+.krb-services { width: 100%; border-collapse: collapse; margin: 4px 0; }
+.krb-services th, .krb-services td {
+  text-align: left;
+  padding: 2px 6px;
+  border-bottom: 1px solid #e3e3e3;
+  font-size: 12px;
+}
+.krb-services tr.krb-service-acting td { background: #eef5ee; }
+
 .krb-tree { list-style: none; margin: 0 0 0 14px; padding: 0; }
 .krb-tree li { margin: 2px 0; border-left: 1px dotted #ccc; padding-left: 8px; }
 .krb-tree-tag { font-weight: bold; font-size: 12px; }
