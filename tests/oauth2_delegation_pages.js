@@ -162,55 +162,66 @@ async function tokenExchangePane(driver) {
     "the Token Exchange pane has no Use as next subject token button");
   await driver.executeScript("dbgSetAllPanes(true);");
 
+  // The page's jQuery is the bundle's own, not a global: every control is
+  // set through the DOM and told with the event its listener waits for.
+  const setField = function (id, value, eventName) {
+    return driver.executeScript(
+      "var e = document.getElementById(arguments[0]);" +
+      "e.value = arguments[1];" +
+      "if (arguments[2]) {" +
+      "  e.dispatchEvent(new Event(arguments[2], { bubbles: true }));" +
+      "}", id, value, eventName || "");
+  };
+  const fieldOf = function (id) {
+    return driver.executeScript(
+      "return document.getElementById(arguments[0]).value;", id);
+  };
+  const textOf = function (id) {
+    return driver.executeScript(
+      "return document.getElementById(arguments[0]).textContent;", id);
+  };
+  const PREVIEW = "display_tokenexchange_request_form_textarea1";
+
   // exchange_semantics reaches the preview.
-  await driver.executeScript(
-    "$('#tokenexchange_token_endpoint').val('https://sts.example.com/" +
-    "oauth2/token');" +
-    "$('#tokenexchange_exchange_semantics').val('impersonation')" +
-    ".trigger('change');");
-  let preview = await driver.executeScript("return $('#display_" +
-    "tokenexchange_request_form_textarea1').val();");
+  await setField("tokenexchange_token_endpoint",
+    "https://sts.example.com/oauth2/token", "input");
+  await setField("tokenexchange_exchange_semantics", "impersonation",
+    "change");
+  let preview = await fieldOf(PREVIEW);
   assert.ok(/exchange_semantics=impersonation/.test(preview),
     "the request preview does not carry exchange_semantics: " + preview);
-  await driver.executeScript("$('#tokenexchange_exchange_semantics')" +
-    ".val('').trigger('change');");
-  preview = await driver.executeScript("return $('#display_" +
-    "tokenexchange_request_form_textarea1').val();");
+  await setField("tokenexchange_exchange_semantics", "", "change");
+  preview = await fieldOf(PREVIEW);
   assert.ok(!/exchange_semantics/.test(preview),
     "a blank exchange_semantics is still in the preview: " + preview);
 
   // Use as next subject token.
-  const enabled = await driver.executeScript(
-    "return !$('#tokenexchange_use_as_subject').prop('disabled');");
+  const enabled = await driver.executeScript("return !document." +
+    "getElementById('tokenexchange_use_as_subject').disabled;");
   assert.ok(enabled, "with a stored issued token the button is enabled.");
-  await driver.executeScript(
-    "$('#tokenexchange_audience').val('apigw1');" +
-    "$('#tokenexchange_actor_token').val('old-actor');" +
-    "$('#tokenexchange_subject_token').val('old-subject');" +
-    "oauth2_oidc_2.useIssuedTokenAsSubject();");
-  const after = await driver.executeScript("return {" +
-    "subject: $('#tokenexchange_subject_token').val()," +
-    "type: $('#tokenexchange_subject_token_type').val()," +
-    "audience: $('#tokenexchange_audience').val()," +
-    "actor: $('#tokenexchange_actor_token').val()," +
-    "hop: $('#tokenexchange_hop').text()," +
-    "note: $('#tokenexchange_hop_note').text() };");
-  assert.strictEqual(after.subject, jwt(CHAIN),
-    "the issued token is the next subject token.");
-  assert.strictEqual(after.type, ACCESS_TYPE);
-  assert.strictEqual(after.audience, "", "the audience is cleared.");
-  assert.strictEqual(after.actor, "", "the actor token is cleared.");
-  assert.strictEqual(after.hop, "Hop 2");
-  assert.ok(/Hop 2/.test(after.note), "the hop note: " + after.note);
+  await setField("tokenexchange_audience", "apigw1", "");
+  await setField("tokenexchange_actor_token", "old-actor", "");
+  await setField("tokenexchange_subject_token", "old-subject", "");
+  await driver.executeScript("oauth2_oidc_2.useIssuedTokenAsSubject();");
+  assert.strictEqual(await fieldOf("tokenexchange_subject_token"),
+    jwt(CHAIN), "the issued token is the next subject token.");
+  assert.strictEqual(await fieldOf("tokenexchange_subject_token_type"),
+    ACCESS_TYPE);
+  assert.strictEqual(await fieldOf("tokenexchange_audience"), "",
+    "the audience is cleared.");
+  assert.strictEqual(await fieldOf("tokenexchange_actor_token"), "",
+    "the actor token is cleared.");
+  assert.strictEqual(await textOf("tokenexchange_hop"), "Hop 2");
+  const note = await textOf("tokenexchange_hop_note");
+  assert.ok(/Hop 2/.test(note), "the hop note: " + note);
 
   // Get actor token refuses with no endpoint, on the page.
   await driver.executeScript(
-    "$('#tokenexchange_delegation').prop('checked', true);" +
-    "oauth2_oidc_2.setTokenExchangeType();" +
-    "$('#tokenexchange_token_endpoint').val('');" +
-    "oauth2_oidc_2.getActorTokenButtonClick();");
-  const status = await driver.executeScript(
-    "return $('#tokenexchange_actor_status').text();");
+    "document.getElementById('tokenexchange_delegation').checked = true;" +
+    "oauth2_oidc_2.setTokenExchangeType();");
+  await setField("tokenexchange_token_endpoint", "", "input");
+  await driver.executeScript("oauth2_oidc_2.getActorTokenButtonClick();");
+  const status = await textOf("tokenexchange_actor_status");
   assert.ok(/token endpoint/i.test(status),
     "with no token endpoint the actor token button says so: " + status);
   const visible = await driver.findElement(

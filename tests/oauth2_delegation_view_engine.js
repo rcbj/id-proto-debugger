@@ -355,9 +355,22 @@ async function gnapTemplates() {
 
 function sourceCarriesIt() {
   log.debug("Entering sourceCarriesIt().");
-  var server = fs.readFileSync(path.join(REPO, "api", "server.js"), "utf8");
-  assert.ok(/addParam\('exchange_semantics',\s*body\.exchange_semantics\)/
-    .test(server), "POST /tokenexchange does not forward exchange_semantics.");
+  // api/server.js is in a checkout, not in the tests image's source tree
+  // (tests/Dockerfile copies the client, the models and api/env only); the
+  // model below is checked in both.
+  var serverFile = path.join(REPO, "api", "server.js");
+  if (fs.existsSync(serverFile)) {
+    var server = fs.readFileSync(serverFile, "utf8");
+    assert.ok(/addParam\('exchange_semantics',\s*body\.exchange_semantics\)/
+      .test(server), "POST /tokenexchange does not forward " +
+      "exchange_semantics.");
+  } else {
+    log.info("[source] api/server.js is not in this tree; the model is.");
+  }
+  var tsp = fs.readFileSync(path.join(REPO, "models", "api", "oauth.tsp"),
+    "utf8");
+  assert.ok(/exchange_semantics\?:/.test(tsp),
+    "models/api/oauth.tsp does not declare exchange_semantics.");
   var openapi = JSON.parse(fs.readFileSync(path.join(REPO, "common", "model",
     "openapi.json"), "utf8"));
   var schema = openapi.components.schemas["OAuth.TokenExchangeRequest"];
