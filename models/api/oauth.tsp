@@ -223,6 +223,13 @@ model TokenExchangeRequest {
   @passthrough
   scope?: string | null;
 
+  /**
+   * iya-sts's extension, not RFC 8693's: delegation or impersonation.
+   * Sent as typed when present (#672).
+   */
+  @passthrough
+  exchange_semantics?: string | null;
+
   @passthrough
   client_id?: string | null;
 

@@ -1,0 +1,71 @@
+/* SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC */
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * The decoded view of a token's claims (client/src/claim_view.js, #672):
+ * token_detail.html's payload table, the Token Exchange pane's Claims tab on
+ * oauth2_oidc_2.html, and the GNAP access token on gnap.html. Every claim row
+ * and item carries data-claim="<path>"; nothing here depends on that
+ * attribute, so a recorder can style a highlight on it freely.
+ */
+table.claim-view {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+table.claim-view td {
+  padding: 3px 6px;
+  vertical-align: top;
+  word-break: break-all;
+}
+
+table.claim-view td.claim-name {
+  font-family: monospace;
+  font-weight: bold;
+  white-space: nowrap;
+  word-break: normal;
+}
+
+table.claim-view tr.claim-key td.claim-name {
+  color: #0b4f8a;
+}
+
+ul.claim-members {
+  list-style: none;
+  margin: 0;
+  padding-left: 12px;
+}
+
+li.claim-member {
+  margin: 1px 0;
+}
+
+span.claim-member-name {
+  font-family: monospace;
+  font-weight: bold;
+}
+
+div.claim-actor {
+  border-left: 3px solid #0b4f8a;
+  margin: 4px 0 4px 6px;
+  padding: 2px 0 2px 8px;
+}
+
+div.claim-actor div.claim-actor {
+  border-left-color: #6a8fb3;
+}
+
+span.claim-actor-role {
+  display: block;
+  font-style: italic;
+  font-size: 90%;
+}
+
+p.claim-act-summary {
+  font-style: italic;
+  margin: 4px 0;
+}
+
+p.claim-view-empty {
+  font-style: italic;
+}

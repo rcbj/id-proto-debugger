@@ -1575,6 +1575,19 @@ function buildJobs() {
     env: {},
   });
 
+  // The delegation walk-through's pure half (#672), in node with no browser
+  // and no network: the decoded claim view and its data-claim hooks (the
+  // selectors a recording highlights), the actor chain read outermost first,
+  // the Token Exchange pane's next-hop and actor-token requests, and the GNAP
+  // impersonation, derivation and introspection templates in the shapes
+  // iya-sts reads. It needs nothing, so it never skips.
+  jobs.push({
+    name: "Delegation views (claim hooks, the act tree, token exchange " +
+        "hops and GNAP delegation templates, in node)",
+    script: "oauth2_delegation_view_engine.js",
+    env: {},
+  });
+
   // The whole life of a GNAP grant against iya-sts, for httpsig, jwsd,
   // jws and mtls: the SSF scope declared through /admin-api, the
   // interaction approved in Chrome, the finish hash, continuation past
@@ -1903,6 +1916,19 @@ function buildJobs() {
     name: "OAuth2/OIDC result panes (collapsed rather than invisible, for " +
         "every grant type)",
     script: "oauth2_result_panes.js",
+    env: {},
+  });
+
+  // The delegation walk-through's controls (#672), with no authorization
+  // server: the act chain drawn as a tree with its data-claim hooks on
+  // token_detail.html, the Token Exchange pane's exchange_semantics, next hop
+  // and actor-token refusal, and gnap.html's named keys, delegation
+  // templates, Use issued token and claims view. Needs the client alone —
+  // nothing it does calls the api — so it is never skipped.
+  jobs.push({
+    name: "Delegation walk-through controls (act tree, token exchange " +
+        "hops, GNAP named keys and templates)",
+    script: "oauth2_delegation_pages.js",
     env: {},
   });
 

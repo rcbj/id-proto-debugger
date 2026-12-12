@@ -636,6 +636,154 @@ function ssfSampleRequest(finishUri, nonce) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// DELEGATION TEMPLATES (#672). The three requests a chain of tiers makes,
+// in the shapes iya-sts reads (its gnap/CLAUDE.md, Delegation):
+//
+//   accessGrantRequest    the first tier asks for rights for the next one,
+//                         and the person approves through an interaction
+//   assertionRequest      IMPERSONATION: the first tier presents the
+//                         person's ID Token as user.assertions and skips
+//                         interaction (RFC 9635 section 2.4); iya-sts
+//                         requires the assertion's aud to name the presenting
+//                         client, and the client to be allowed to skip
+//   derivationRequest     RFC 9767 section 4: a resource server presents the
+//                         token it was handed as existing_access_token, with
+//                         no interaction, and asks for the rights for the
+//                         next tier. iya-sts issues a subset of the original
+//                         and nests the deriving tier in `act`
+//
+// None of them names client.key: withClient() adds the key the request is
+// signed with when it is sent, so switching keys between hops is enough.
+// ---------------------------------------------------------------------------
+
+// What `access` a template starts with when the caller has none to offer:
+// one right to edit, because the types are each resource server's own.
+var ACCESS_PLACEHOLDER = [{ type: "EDIT: the next tier's access type",
+                            actions: ["read"] }];
+
+// The access array of a request the page already holds, or null. A template
+// reuses it so that a right typed once is not typed again at the next hop.
+function accessOf(request) {
+  log.debug("Entering accessOf().");
+  var token = request && request.access_token;
+  if (Array.isArray(token)) {
+    token = token[0];
+  }
+  if (token && Array.isArray(token.access) && token.access.length) {
+    log.debug("Leaving accessOf(). Found.");
+    return JSON.parse(JSON.stringify(token.access));
+  }
+  log.debug("Leaving accessOf(). None.");
+  return null;
+}
+
+function accessOrPlaceholder(access) {
+  log.debug("Entering accessOrPlaceholder().");
+  log.debug("Leaving accessOrPlaceholder().");
+  return Array.isArray(access) && access.length ?
+      JSON.parse(JSON.stringify(access)) :
+      JSON.parse(JSON.stringify(ACCESS_PLACEHOLDER));
+}
+
+function accessGrantRequest(finishUri, nonce, access) {
+  log.debug("Entering accessGrantRequest().");
+  log.debug("Leaving accessGrantRequest().");
+  return {
+    access_token: {
+      access: accessOrPlaceholder(access)
+    },
+    interact: {
+      start: ["redirect"],
+      finish: {
+        method: "redirect",
+        uri: finishUri,
+        nonce: nonce
+      }
+    }
+  };
+}
+
+function assertionRequest(idToken, access) {
+  log.debug("Entering assertionRequest().");
+  if (!idToken || typeof idToken !== "string" || !idToken.trim()) {
+    log.debug("Leaving assertionRequest(). No assertion.");
+    throw new Error("There is no ID Token to present. Sign the person in " +
+      "on the OAuth2 / OIDC workflow first (as the client this key belongs " +
+      "to: the ID Token's aud must name it), or paste one.");
+  }
+  log.debug("Leaving assertionRequest().");
+  return {
+    access_token: {
+      access: accessOrPlaceholder(access)
+    },
+    user: {
+      assertions: [{ format: "id_token", value: idToken.trim() }]
+    }
+  };
+}
+
+function derivationRequest(existingToken, access) {
+  log.debug("Entering derivationRequest().");
+  if (!existingToken || typeof existingToken !== "string" ||
+      !existingToken.trim()) {
+    log.debug("Leaving derivationRequest(). No token.");
+    throw new Error("There is no token to derive from. Obtain one, then " +
+      "press Use issued token (or paste the token handed to this tier).");
+  }
+  log.debug("Leaving derivationRequest().");
+  return {
+    existing_access_token: existingToken.trim(),
+    access_token: {
+      access: accessOrPlaceholder(access)
+    }
+  };
+}
+
+// Token introspection (RFC 9767 section 3): the resource server names its
+// own key, and signs the call with it.
+function introspectionRequest(token, record, proof) {
+  log.debug("Entering introspectionRequest().");
+  var body = { access_token: String(token || "").trim() };
+  if (record) {
+    body.resource_server = { key: keyObject(record, proof) };
+  }
+  log.debug("Leaving introspectionRequest().");
+  return body;
+}
+
+// The parts of a grant response the page shows beside the token value: the
+// whole access_token object (rights, expiry, key binding, flags), the
+// subject and the instance_id. RFC 9635 section 3 allows several access
+// tokens, in an array; the first is the one the page works with.
+function responseSummary(body) {
+  log.debug("Entering responseSummary().");
+  var out = {};
+  if (!body || typeof body !== "object") {
+    log.debug("Leaving responseSummary(). Nothing.");
+    return out;
+  }
+  ["access_token", "subject", "instance_id", "user_code"].forEach(
+    function (name) {
+      if (body[name] !== undefined) {
+        out[name] = body[name];
+      }
+    });
+  log.debug("Leaving responseSummary().");
+  return out;
+}
+
+// The value of the (first) access token a response issued, or "".
+function issuedTokenValue(body) {
+  log.debug("Entering issuedTokenValue().");
+  var token = body && body.access_token;
+  if (Array.isArray(token)) {
+    token = token[0];
+  }
+  log.debug("Leaving issuedTokenValue().");
+  return token && token.value ? String(token.value) : "";
+}
+
 function errorOf(json) {
   log.debug("Entering errorOf().");
   if (!json || json.error === undefined || json.error === null) {
@@ -829,6 +977,14 @@ module.exports = {
   withClient: withClient,
   sampleRequest: sampleRequest,
   ssfSampleRequest: ssfSampleRequest,
+  ACCESS_PLACEHOLDER: ACCESS_PLACEHOLDER,
+  accessOf: accessOf,
+  accessGrantRequest: accessGrantRequest,
+  assertionRequest: assertionRequest,
+  derivationRequest: derivationRequest,
+  introspectionRequest: introspectionRequest,
+  responseSummary: responseSummary,
+  issuedTokenValue: issuedTokenValue,
   errorOf: errorOf,
   finishFromUrl: finishFromUrl,
   prepare: prepare,

@@ -58,6 +58,43 @@ Both tabs have the same verification block.
 | **Authentication context** | unchecked | `auth_time`, `acr`, and `amr` must match the workflow's original access token. The original token itself is a skip. |
 | **Validate Claims** | | Writes the claim-check output under the button. |
 
+### The claims table, and selectors for each claim
+
+The **Key Pairs** tab draws the payload with the same table the Token
+Exchange results' **Claims** tab and the GNAP page's **Access token
+claims** use. Every top-level claim is a row, and an object or array is
+drawn as a list of its members, so `cnf.jkt` and `access[0].type` are rows
+of their own. **`act` is drawn as a tree**, outermost first: the current
+actor, then each earlier one nested inside, labelled *Current actor*,
+*Earlier actor N* and *First actor (earliest in the chain)*. Above the table
+a sentence reads the chain in the order it happened: "Subject: bob. Actors,
+from the first to the current one: webapp1, then apigw1, then esb1."
+
+Each element carries a stable attribute, so a recording or a script can
+point at one claim:
+
+| Attribute | On | Example |
+|---|---|---|
+| `data-claim="NAME"` | the row (or list item) of a claim, by its dotted path | `aud`, `cnf.jkt`, `may_act.sub` |
+| `data-claim="aud.0"` | an array's members, by index | `access.0.type`, `access.0.actions.0` |
+| `data-claim="act"`, `"act.act"`, `"act.act.act"` | each level of the actor chain; `act` is the current actor | `act.sub`, `act.act.sub` |
+| `data-claim-value="PATH"` | the value cell of that claim | `data-claim-value="scope"` |
+| `data-act-depth="N"` | each actor in the tree, 1 the current one | |
+| `data-claim-summary="act"` | the sentence above the table | |
+
+A path is unique within its container, so a selector is the container and
+the hook:
+
+| Page | Container |
+|---|---|
+| Token detail, **Key Pairs** tab | `#key_pair_jwt_payload` (table `#key_pair_jwt_payload_table`) |
+| Step 2, Token Exchange results, **Claims** tab | `#tokenexchange_claims` (table `#tokenexchange_claims_table`, tab `#tokenexchange_result_tab_claims`) |
+| GNAP, **Access token claims** | `#gnap_token_claims` (table `#gnap_token_claims_table`) |
+
+For example `#key_pair_jwt_payload [data-claim="act.act"]` is the actor
+before the current one. A claim name containing a dot is drawn under its
+own name and its path is ambiguous; no registered claim has one.
+
 **Return to debugger** goes back to step 2.
 
 ## Introspection
