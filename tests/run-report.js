@@ -5654,6 +5654,20 @@ function buildJobs() {
     env: {},
   });
 
+  // THE WS-TRUST RESPONSE PAGE'S TOKEN DETAILS AND THE NEXT HOP (#669): the
+  // Delegation section (SAML 2.0's Delegation Restriction oldest first, SAML
+  // 1.1's delegates attribute, a JWT's nested act), the data-field /
+  // data-claim hooks a demonstration points at, and "Use as next
+  // OnBehalfOf" / "Use as next ActAs" carrying the issued token byte for
+  // byte into the request page. Node only: iya-sts-shaped fixtures and the
+  // two real pages in jsdom.
+  jobs.push({
+    name: "WS-Trust token details and chaining: delegation section, " +
+          "DOM hooks, Use as next OnBehalfOf / ActAs",
+    script: "wstrust_delegation_details.js",
+    env: {},
+  });
+
   // FRODOKEM AND eFRODOKEM AGAINST THE PUBLISHED VECTORS. A pure-Node test of
   // client/src/frodokem.js, which is the only cryptographic primitive in this
   // project with NO LIBRARY BEHIND IT — @noble has no FrodoKEM, npm has none,
