@@ -196,8 +196,11 @@ writes its expression in the subset and shows how many elements it
 matches in the sample. **Add to list** collects expressions (each once,
 refused ones not added) and **Add to field** adds the list to the
 field, skipping any already there, or, for the recipient expression,
-sets it when the list holds exactly one. Nothing in the dialog is sent
-anywhere. Escape or **Close** closes it. It fits a 1280x800 window,
+sets it when the list holds exactly one. Once the list is in the
+field the dialog closes, as the iya-sts console's does, and a line under
+the field says what was added; a refused list leaves it open with the
+reason. Nothing in the dialog is sent anywhere. Escape or **Close**
+closes it. It fits a 1280x800 window,
 and the tree scrolls inside it.
 
 | Element | id |
@@ -211,6 +214,7 @@ and the tree scrolls inside it.
 | Expression, match count (`data-count`) | `wst_xpath_expression`, `wst_xpath_matches` |
 | Add to list, the list (`data-count`), each row and its Remove | `wst_xpath_collect`, `wst_xpath_list`, `wst_xpath_list_item_<i>`, `wst_xpath_list_remove_<i>` |
 | Add to field, status | `wst_xpath_add`, `wst_xpath_status` |
+| What was added, under each field | `wst_xpath_added_<field>` |
 
 ## WS-Addressing
 
