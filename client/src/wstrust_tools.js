@@ -1532,9 +1532,149 @@ function mapChanged(map, inUse) {
   }
   MAP_FILLED[map] = mapFilled(map);
   renderMapProblems(map);
+  if (MAP_ROWS_EDITING !== map) {
+    renderMapRows(map);
+  }
   saveState();
   autoBuildRequest();
   log.debug("Leaving mapChanged().");
+}
+
+// EACH MAP IS A LIST OF ROWS, one expression to a row, as the iya-sts
+// console draws a list-valued field (web_kit.ts fieldListOf()): a text box
+// per expression with a bin to delete it, and a + to add an empty row. The
+// map's value still lives in its hidden textarea (one expression a line, the
+// form wstrust_protection.js reads and localStorage keeps), which the rows
+// write through; a preset box, the builder or a reload write the textarea
+// and the rows are drawn again from it.
+var MAP_ROWS_EDITING = null;
+
+// The bin the console draws on each row's delete button (an outline, the
+// current text colour).
+var BIN_SVG = '<svg aria-hidden="true" focusable="false" width="14" ' +
+  'height="14" viewBox="0 0 16 16"><path fill="none" ' +
+  'stroke="currentColor" stroke-width="1.4" d="M2.5 4h11M6 4V2.5h4V4' +
+  'M3.8 4l.7 9.5h7l.7-9.5M6.5 6.5v5M9.5 6.5v5"/></svg>';
+
+// The expressions the rows of a map hold, blanks dropped.
+function rowValues(map) {
+  log.debug("Entering rowValues(). " + map);
+  var list = el(map + '_list');
+  var out = [];
+  if (list) {
+    var boxes = list.querySelectorAll('input.wst-map-expr');
+    for (var i = 0; i < boxes.length; i++) {
+      out.push(boxes[i].value);
+    }
+  }
+  log.debug("Leaving rowValues().");
+  return wp.parseMap(out);
+}
+
+// The rows were edited: the textarea follows, then everything a hand edit
+// moves (onMapInput()), without drawing the rows again under the reader's
+// cursor.
+function onMapRowsChanged(map) {
+  log.debug("Entering onMapRowsChanged(). " + map);
+  setVal(map, wp.formatMap(rowValues(map)));
+  MAP_ROWS_EDITING = map;
+  try {
+    onMapInput(map);
+  } finally {
+    MAP_ROWS_EDITING = null;
+  }
+  log.debug("Leaving onMapRowsChanged().");
+  return false;
+}
+
+function mapRow(map, value, n) {
+  log.debug("Entering mapRow().");
+  var row = document.createElement('div');
+  row.className = 'wst-map-item';
+  var box = document.createElement('input');
+  box.type = 'text';
+  box.className = 'wst-map-expr';
+  box.id = map + '_row_' + n;
+  box.spellcheck = false;
+  box.value = value;
+  box.setAttribute('aria-label', 'Expression ' + (n + 1));
+  box.addEventListener('input', function () {
+    onMapRowsChanged(map);
+  });
+  var drop = document.createElement('button');
+  drop.type = 'button';
+  drop.className = 'saml-btn wst-map-drop';
+  drop.title = 'Delete this expression.';
+  drop.setAttribute('aria-label', 'Delete expression ' + (n + 1));
+  drop.innerHTML = BIN_SVG;
+  drop.addEventListener('click', function () {
+    row.parentNode.removeChild(row);
+    onMapRowsChanged(map);
+    renderMapRows(map);
+  });
+  row.appendChild(box);
+  row.appendChild(drop);
+  log.debug("Leaving mapRow().");
+  return row;
+}
+
+// Draw a map's rows from its textarea. `extra` empty rows follow (the +).
+function renderMapRows(map, extra) {
+  log.debug("Entering renderMapRows(). " + map);
+  var list = el(map + '_list');
+  if (!list) {
+    log.debug("Leaving renderMapRows(). No list.");
+    return;
+  }
+  var values = wp.parseMap(val(map));
+  for (var k = 0; k < (extra || 0); k++) {
+    values.push('');
+  }
+  list.innerHTML = '';
+  values.forEach(function (value, n) {
+    list.appendChild(mapRow(map, value, n));
+  });
+  if (!values.length) {
+    var none = document.createElement('span');
+    none.className = 'wst-map-none';
+    none.textContent = 'No expressions.';
+    list.appendChild(none);
+  }
+  var grow = document.createElement('button');
+  grow.type = 'button';
+  grow.className = 'saml-btn wst-map-grow';
+  grow.id = map + '_add';
+  grow.textContent = '+';
+  grow.title = 'Add an expression.';
+  grow.setAttribute('aria-label', 'Add an expression');
+  grow.addEventListener('click', function () {
+    addMapRow(map);
+  });
+  list.appendChild(grow);
+  log.debug("Leaving renderMapRows().");
+}
+
+// The +: an empty row after the rows there are, given the focus. Typed
+// rows not yet in the textarea (blank ones) are kept.
+function addMapRow(map) {
+  log.debug("Entering addMapRow(). " + map);
+  var blanks = 0;
+  var list = el(map + '_list');
+  if (list) {
+    var boxes = list.querySelectorAll('input.wst-map-expr');
+    for (var i = 0; i < boxes.length; i++) {
+      if (!boxes[i].value.trim()) {
+        blanks++;
+      }
+    }
+  }
+  renderMapRows(map, blanks + 1);
+  var rows = list ? list.querySelectorAll('input.wst-map-expr') : [];
+  if (rows.length) {
+    rows[rows.length - 1].focus();
+  }
+  log.debug("Leaving addMapRow().");
+  return false;
 }
 
 // An expression the subset does not take, said beside its map.
@@ -1683,6 +1823,7 @@ window.onload = function () {
   Object.keys(wp.MAPS).forEach(function (map) {
     MAP_FILLED[map] = mapFilled(map);
     renderMapProblems(map);
+    renderMapRows(map);
   });
   setReturnLink();
   renderOperationHistory();
@@ -1738,6 +1879,8 @@ window.onload = function () {
 module.exports = {
   onPresetChange,
   onMapInput,
+  onMapRowsChanged,
+  addMapRow,
   onSwitchChange,
   onExpectSignChange,
   onExpectEncryptChange,
