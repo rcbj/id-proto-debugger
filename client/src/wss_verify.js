@@ -65,6 +65,11 @@ var provider = require("./crypto_provider");
 var cbytes = require("./crypto_bytes");
 var keyImport = require("./key_import");
 var x509 = require("./x509");
+// RFC 10073 composite ML-DSA keys, which crypto_provider.js does not read
+// (its post-quantum table is the pure RFC 9881/9909/9935 OIDs): a document
+// signed under one of rcbj/iya-sts#2696's provisional composite URIs is
+// verified here against the key in its certificate or DEREncodedKeyValue.
+var pqx = require("./pqc_x509");
 
 // A node consumer (the tests load this module directly) may have no
 // CONFIG_FILE, so fall back to info rather than failing to load.
@@ -386,6 +391,30 @@ function certSha256(certB64) {
   return hex.toUpperCase().match(/../g).join(':');
 }
 
+// A certificate's public key as a dsig11:DEREncodedKeyValue may carry it:
+// { spki, raw } — the SubjectPublicKeyInfo DER (what XML Signature 1.1
+// section 4.5.4 says the element holds) and the BIT STRING's own bytes (what
+// common/xmldsig.js writes for an ML-KEM or composite ML-KEM recipient),
+// each base64; null when the certificate cannot be read. The WS-Trust
+// response page compares a KEM recipient with these.
+function publicKeyB64(certB64) {
+  log.debug("Entering publicKeyB64().");
+  try {
+    var spki = keyImport.spkiOfCertificate(cbytes.b64ToBytes(certB64));
+    var asn1js = require("asn1js");
+    var parsed = asn1js.fromBER(spki.buffer.slice(spki.byteOffset,
+        spki.byteOffset + spki.byteLength));
+    var bits = new Uint8Array(
+        parsed.result.valueBlock.value[1].valueBlock.valueHexView);
+    log.debug("Leaving publicKeyB64().");
+    return { spki: cbytes.bytesToB64(spki), raw: cbytes.bytesToB64(bits) };
+  } catch (e) {
+    log.debug("Caught in publicKeyB64(): " + e.message);
+    log.debug("Leaving publicKeyB64(). Unreadable.");
+    return null;
+  }
+}
+
 // The subjectKeyIdentifier extension's value, base64; '' when there is none.
 function skiB64(certB64) {
   log.debug("Entering skiB64().");
@@ -576,7 +605,7 @@ function keyFromDerEncodedKeyValue(sig, signer) {
   log.debug("Entering keyFromDerEncodedKeyValue().");
   var der = cbytes.b64ToBytes(signer.spkiB64);
   try {
-    var spki = provider.importKey(der, { format: 'spki-der' });
+    var spki = importVerificationKey(der, 'spki-der');
     log.debug("Leaving keyFromDerEncodedKeyValue(). SPKI.");
     return spki;
   } catch (e) {
@@ -589,6 +618,9 @@ function keyFromDerEncodedKeyValue(sig, signer) {
           ' public key, not the SubjectPublicKeyInfo XML Signature 1.1 ' +
           'section 4.5.4 specifies';
       log.debug("Leaving keyFromDerEncodedKeyValue(). Raw " + spec.alg);
+      if (spec.family === 'composite-mldsa') {
+        return { type: 'composite', alg: spec.alg, pub: der };
+      }
       return provider.importKey(der, { format: 'raw', type: spec.alg });
     }
     signer.error = 'The DEREncodedKeyValue could not be read: ' + e.message;
@@ -597,9 +629,52 @@ function keyFromDerEncodedKeyValue(sig, signer) {
   }
 }
 
+// A composite ML-DSA key (RFC 10073) from a certificate's or a
+// SubjectPublicKeyInfo's DER, as { type: 'composite', alg, pub }, or null
+// when the key is anything else. Asked only after crypto_provider.js has
+// refused the key, so no classical or pure post-quantum key reaches it.
+function compositeKeyFrom(der, format) {
+  log.debug("Entering compositeKeyFrom(). format=" + format);
+  var decoded = null;
+  try {
+    var spki = format === 'certificate-der'
+      ? keyImport.spkiOfCertificate(der) : der;
+    decoded = spki ? pqx.decodeSpki(spki) : null;
+  } catch (e) {
+    log.debug("Caught in compositeKeyFrom(): " + e.message);
+    decoded = null;
+  }
+  if (!decoded || decoded.entry.family !== 'Composite ML-DSA') {
+    log.debug("Leaving compositeKeyFrom(). Not a composite.");
+    return null;
+  }
+  log.debug("Leaving compositeKeyFrom(). " + decoded.alg);
+  return { type: 'composite', alg: decoded.alg, pub: decoded.pub };
+}
+
+// crypto_provider.js's importKey(), with a composite ML-DSA key read when it
+// refuses one. The provider's own error is what is thrown for anything else.
+function importVerificationKey(der, format) {
+  log.debug("Entering importVerificationKey(). format=" + format);
+  try {
+    var key = provider.importKey(der, { format: format });
+    log.debug("Leaving importVerificationKey(). Provider.");
+    return key;
+  } catch (e) {
+    log.debug("Caught in importVerificationKey(): " + e.message);
+    var composite = compositeKeyFrom(der, format);
+    if (composite) {
+      log.debug("Leaving importVerificationKey(). Composite.");
+      return composite;
+    }
+    log.debug("Leaving importVerificationKey(). Refused.");
+    throw e;
+  }
+}
+
 // A verifier for xmldsig.verifyXml() over a public key: every family
-// crypto_provider.js knows. `octets` and `signature` are forge binary strings,
-// that engine's currency.
+// crypto_provider.js knows, and an RFC 10073 composite. `octets` and
+// `signature` are forge binary strings, that engine's currency.
 function verifierFor(key) {
   log.debug("Entering verifierFor(). type=" + key.type);
   log.debug("Leaving verifierFor().");
@@ -608,6 +683,18 @@ function verifierFor(key) {
     var sig = cbytes.asBytes(bytesOfBinary(signature));
     var alg;
     var opts = {};
+    if (key.type === 'composite' || spec.family === 'composite-mldsa') {
+      // Both must be composite and the same one: a composite key under a
+      // pure ML-DSA method, or the reverse, is refused by name rather than
+      // handed to an engine that would read the wrong bytes.
+      if (key.type !== 'composite' || spec.family !== 'composite-mldsa' ||
+          String(key.alg).toLowerCase() !== String(spec.alg).toLowerCase()) {
+        throw new Error('The SignatureMethod is ' + (spec.label || spec.alg) +
+            ' and the key is ' + (key.type === 'composite' ? key.alg
+              : keyImport.describeKey(key)) + '.');
+      }
+      return pqx.verifySync(spec.alg, sig, msg, key.pub);
+    }
     if (spec.postQuantum) {
       alg = spec.alg;
     } else if (spec.family === 'rsa') {
@@ -790,8 +877,8 @@ function verifyMessageSignature(xml, opts) {
   var key = null;
   if (signer.certB64) {
     try {
-      key = provider.importKey(cbytes.b64ToBytes(signer.certB64),
-                               { format: 'certificate-der' });
+      key = importVerificationKey(cbytes.b64ToBytes(signer.certB64),
+                                  'certificate-der');
     } catch (e) {
       log.debug("Caught in verifyMessageSignature(): " + e.message);
       signer.error = 'The signer certificate could not be read: ' + e.message;
@@ -1149,8 +1236,8 @@ function signatureOptions(xml, certPem) {
   }
   if (certB64) {
     try {
-      key = provider.importKey(cbytes.b64ToBytes(certB64),
-                               { format: 'certificate-der' });
+      key = importVerificationKey(cbytes.b64ToBytes(certB64),
+                                  'certificate-der');
     } catch (e) {
       log.debug("Caught in signatureOptions(): " + e.message);
       problem = 'The signing certificate could not be read: ' + e.message;
@@ -1187,5 +1274,6 @@ module.exports = {
   describeSigner: describeSigner,
   evaluateTrust: evaluateTrust,
   thumbprintB64: thumbprintB64,
+  publicKeyB64: publicKeyB64,
   certSha256: certSha256
 };

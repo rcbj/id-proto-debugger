@@ -1000,6 +1000,14 @@ COPY tests/hpke_jwe_engine.js tests/hpke_pq_vectors.json \
 # ../client/src, so the mirror is the only copy and there is nothing to
 # collide with.
 COPY tests/xmldsig_pqc.js ./
+# COMPOSITE ML-DSA AND ML-KEM IN XML under the provisional identifiers of
+# rcbj/iya-sts#2696. The same subjects as the job above and the WS-Trust
+# key jobs below (wss_verify.js, pq_xml_keys.js and key_import.js flat;
+# xmldsig_pqc.js and wstrust_protection.js from the staged client/src),
+# and the published vectors (RFC 10073, draft-ietf-lamps-pq-composite-kem-24
+# Appendix G) as data beside it.
+COPY tests/xmldsig_composite.js ./
+COPY tests/fixtures/composite_xml_vectors.json ./fixtures/
 # The WS-Trust response's message signature and the key readers (#639). Its
 # subjects are copied flat beside it, where their `require("./xmldsig")`
 # finds common/xmldsig.js's flat copy above, and x509.js, key_material.js and

@@ -1287,7 +1287,8 @@ function generateKeys() {
                       'X509Data; register it with the IdP as the SP\'s ' +
                       'signing certificate. HTTP-POST only: the Redirect ' +
                       'binding puts the signature in the URL, and this one ' +
-                      'is ' + pqSpec.sigBytes + ' bytes.');
+                      'is ' + (pqSpec.sigBytes || pqSpec.sigBytesMax) +
+                      ' bytes.');
             saveState();
             autoBuildRequest();
           }, function (err) {
@@ -1798,7 +1799,7 @@ function pqSigningOptions(spec) {
 // How long the Signature parameter would be, so the refusal can say it.
 function redirectSignatureCharacters(spec) {
   log.debug("Entering redirectSignatureCharacters().");
-  var bytes = spec.sigBytes || 0;
+  var bytes = spec.sigBytes || spec.sigBytesMax || 0;
   // base64 is 4 characters per 3 bytes; percent-encoding then roughly
   // doubles the '+' and '/' that survive, so this is a FLOOR and says so.
   var chars = Math.ceil(bytes / 3) * 4;
@@ -1825,7 +1826,8 @@ function signRedirect(xml, dest, relayState, doSign) {
         // See the section header: this is arithmetic, not caution.
         throw new Error('The HTTP-Redirect binding puts the signature in the ' +
             'QUERY STRING (saml-bindings-2.0-os section 3.4.4.1), and a ' +
-            pq.label + ' signature is ' + pq.sigBytes + ' bytes — about ' +
+            pq.label + ' signature is ' + (pq.sigBytes || pq.sigBytesMax) +
+            ' bytes — about ' +
             redirectSignatureCharacters(pq) + ' characters of base64 before ' +
             'percent-encoding. A URL that long is refused by browsers ' +
             '(Chrome stops around 32,000 characters), by servers (nginx ' +

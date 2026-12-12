@@ -1814,6 +1814,12 @@ window.onload = function () {
   // client/src/xmldsig_pqc.js and docs/v0.9.6/xmldsig-pqc.md.
   xdPqc.appendSignatureOptions(document.getElementById('wst_sig_alg'),
       xd.SIG_METHODS, xd.PQ_SIG_URIS);
+  // And the key-encapsulation methods a response may be encrypted with
+  // (ML-KEM, FrodoKEM, and the provisional composites of iya-sts #2696), so
+  // the expected key transport can name one. Before restoreState(), so a
+  // stored choice of one is restored.
+  xdPqc.appendKemOptions(document.getElementById('wst_expect_enc_key_alg'),
+      xd.KEM_METHODS, xd.KEM_URIS);
   log.debug('Entering onload().');
   if (window.localStorage) {
     migrateStored(localStorage);

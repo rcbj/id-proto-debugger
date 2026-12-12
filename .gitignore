@@ -27,6 +27,9 @@ tests/fixtures/*
 !tests/fixtures/jwp_jpa15_vectors.json
 !tests/fixtures/sd_cwt_09_vectors.json
 !tests/fixtures/acdc_vectors.json
+# ...and RFC 10073's and draft-ietf-lamps-pq-composite-kem-24's published
+# vectors (test keys, not secrets), for tests/xmldsig_composite.js.
+!tests/fixtures/composite_xml_vectors.json
 sp-key.pem
 sp-cert.pem
 

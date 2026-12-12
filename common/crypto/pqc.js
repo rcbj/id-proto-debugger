@@ -233,6 +233,17 @@ var SPECS = {
           'the document, so a certificate issued with these identifiers is ' +
           'a test artifact rather than something to deploy.'
   },
+  'I-D.lamps-composite-kem': {
+    title: 'draft-ietf-lamps-pq-composite-kem-24 — Composite ML-KEM for ' +
+           'use in X.509 Public Key Infrastructure',
+    status: 'draft',
+    ref: 'https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/',
+    note: 'DRAFT STANDARD — draft-ietf-lamps-pq-composite-kem-24. The OIDs ' +
+          'are IANA\'s (1.3.6.1.5.5.7.6.58 to .66) and the combiner is ' +
+          'SHA3-256 over both secrets, the traditional ciphertext and key, ' +
+          'and a label; the document is not yet an RFC, so a certificate ' +
+          'over one of these keys is a test artifact.'
+  },
   'X.509-2019': {
     title: 'ITU-T X.509 (2019) clause 9.8 — alternative public key and ' +
            'signature extensions',

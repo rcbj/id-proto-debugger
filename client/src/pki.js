@@ -2603,7 +2603,8 @@ var PQ_MODES = {
   any: {
     label: 'Any',
     classical: true,
-    families: ['ML-DSA', 'SLH-DSA', 'Composite ML-DSA', 'ML-KEM'],
+    families: ['ML-DSA', 'SLH-DSA', 'Composite ML-DSA', 'ML-KEM',
+        'Composite ML-KEM'],
     note: 'Every algorithm this build has. The three post-quantum families ' +
         'and the classical ones are listed together; pick one of the other ' +
         'approaches to narrow the list and read what it means.'
@@ -2629,14 +2630,16 @@ var PQ_MODES = {
   composite: {
     label: 'Composite',
     classical: false,
-    families: ['Composite ML-DSA'],
+    families: ['Composite ML-DSA', 'Composite ML-KEM'],
     note: 'One OID naming an ML-DSA key AND a traditional key, with two ' +
         'signatures concatenated inside the one signatureValue ' +
         '(draft-ietf-lamps-pq-composite-sigs-19). A verifier either checks ' +
         'both halves or understands neither, which is what makes it a ' +
-        'single algorithm rather than a pair. STILL A DRAFT: no released ' +
-        'OpenSSL implements it, so certificates issued here are test ' +
-        'artifacts.'
+        'single algorithm rather than a pair. Composite ML-KEM ' +
+        '(draft-ietf-lamps-pq-composite-kem-24) is the same idea for key ' +
+        'establishment, as a subject key only: ML-KEM beside X25519, P-256 ' +
+        'or P-384. STILL DRAFTS: no released OpenSSL implements either, ' +
+        'so certificates issued here are test artifacts.'
   },
   hybrid: {
     label: 'Hybrid',

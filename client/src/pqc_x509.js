@@ -27,6 +27,9 @@
 //     module produces for one says so with the revision number, because
 //     "implements the composite draft" without a revision is the claim that
 //     ages worst.
+//   * draft-ietf-lamps-pq-composite-kem-24 — Composite ML-KEM, three of its
+//     algorithms (X25519, P-256 and P-384 beside ML-KEM), added for XML
+//     Encryption on rcbj/iya-sts#2696. A subject key only, like ML-KEM.
 //
 // ---------------------------------------------------------------------------
 // THE PRIVATE KEY IS A CHOICE, AND WHICH ARM YOU WRITE IS INTEROPERABILITY
@@ -94,6 +97,7 @@ var p256 = require("@noble/curves/p256").p256;
 var p384 = require("@noble/curves/p384").p384;
 var p521 = require("@noble/curves/p521").p521;
 var ed25519 = require("@noble/curves/ed25519").ed25519;
+var x25519 = require("@noble/curves/ed25519").x25519;
 var ed448 = require("@noble/curves/ed448").ed448;
 var nobleSha256 = require("@noble/hashes/sha256").sha256;
 var nobleSha384 = require("@noble/hashes/sha512").sha384;
@@ -346,6 +350,63 @@ var COMPOSITE_MISSING = {
 var COMPOSITE_PREFIX = strBytes('CompositeAlgorithmSignatures2025');
 
 // ---------------------------------------------------------------------------
+// COMPOSITE ML-KEM, draft-ietf-lamps-pq-composite-kem-24 (4 December 2026),
+// the three rcbj chose for XML Encryption on rcbj/iya-sts#2696 (2026-12-12).
+//
+// One key is an ML-KEM key AND a traditional one, and one encapsulation is
+// both, joined by the draft's combiner (section 4):
+//
+//     ss = SHA3-256(mlkemSS || tradSS || tradCT || tradPK || Label)
+//
+// which is pqc.js's kemCombiner(), reused rather than written again. The
+// serializations are section 5's, and each is a concatenation with NO
+// length prefix and no ASN.1 around the whole:
+//
+//   * public key   mlkemPK || tradPK — an EC point uncompressed (0x04 || x
+//                  || y) with no OCTET STRING around it, X25519 32 raw bytes;
+//   * private key  mlkemSeed (64 bytes, d || z) || tradSK — an ECPrivateKey
+//                  (RFC 5915) with its NamedCurve and WITHOUT its publicKey,
+//                  X25519 32 raw bytes;
+//   * ciphertext   mlkemCT || tradCT, where tradCT is the sender's ephemeral
+//                  public key in the public key's own encoding.
+//
+// The ECDH secret is Z, the x-coordinate alone (SP 800-56A 5.7.1.2); X25519's
+// is K. The SPKI's BIT STRING and the PKCS#8 privateKey OCTET STRING carry
+// these bytes as they are, exactly as the composite signatures' do.
+//
+// THE LABELS AND OIDS ARE -24's, AND pqc.js's COMPOSITE_KEMS ARE NOT THESE.
+// That table is draft -08's (Entrust's prototype OIDs, the `QSF-` labels),
+// kept for the Encryption page; a key from one does not decapsulate under the
+// other. tests/xmldsig_composite.js holds this table to -24's Appendix G
+// vectors, decapsulation and key derivation both.
+// ---------------------------------------------------------------------------
+var COMPOSITE_KEM_ALGS = {
+  'mlkem768-x25519-sha3-256': {
+    name: 'id-MLKEM768-X25519-SHA3-256',
+    oid: '1.3.6.1.5.5.7.6.58',
+    // Six bytes, 5c 2e 2f 2f 5e 5c — X-Wing's label, which the draft adopts
+    // so that this composite and X-Wing derive their secret identically.
+    label: '\\.//^\\',
+    mlkem: 'ML-KEM-768', mlkemCt: 1088,
+    trad: { kind: 'x25519', pubLen: 32 }
+  },
+  'mlkem768-ecdh-p256-sha3-256': {
+    name: 'id-MLKEM768-ECDH-P256-SHA3-256',
+    oid: '1.3.6.1.5.5.7.6.59',
+    label: 'MLKEM768-P256',
+    mlkem: 'ML-KEM-768', mlkemCt: 1088,
+    trad: { kind: 'ec', curve: 'P-256', pubLen: 65 }
+  },
+  'mlkem1024-ecdh-p384-sha3-256': {
+    name: 'id-MLKEM1024-ECDH-P384-SHA3-256',
+    oid: '1.3.6.1.5.5.7.6.63',
+    label: 'MLKEM1024-P384',
+    mlkem: 'ML-KEM-1024', mlkemCt: 1568,
+    trad: { kind: 'ec', curve: 'P-384', pubLen: 97 }
+  }
+};
+
+// ---------------------------------------------------------------------------
 // The registry every caller reads: one entry per algorithm, whatever family.
 // ---------------------------------------------------------------------------
 var ALGS = {};
@@ -381,6 +442,18 @@ var ALGS = {};
       oid: cfg.oid,
       spec: 'I-D.lamps-composite-sigs',
       composite: cfg
+    };
+  });
+  Object.keys(COMPOSITE_KEM_ALGS).forEach(function (id) {
+    var cfg = COMPOSITE_KEM_ALGS[id];
+    ALGS[id] = {
+      id: id,
+      name: cfg.name,
+      family: 'Composite ML-KEM',
+      use: 'kem',
+      oid: cfg.oid,
+      spec: 'I-D.lamps-composite-kem',
+      compositeKem: cfg
     };
   });
 })();
@@ -548,9 +621,10 @@ function seedArm(seed) {
 function privateKeyContent(entry, priv, form) {
   log.debug("Entering privateKeyContent(). alg=" + entry.id +
       " form=" + form);
-  if (entry.family === 'SLH-DSA' || entry.family === 'Composite ML-DSA') {
+  if (entry.family === 'SLH-DSA' || entry.family === 'Composite ML-DSA' ||
+      entry.family === 'Composite ML-KEM') {
     // "-- PRIVATE-KEY no ASN.1 wrapping --" for SLH-DSA (RFC 9909 section 4),
-    // and section 5.1 of the composite draft for the composite: the OCTET
+    // and section 5.1 of each composite draft for the composites: the OCTET
     // STRING holds the raw serialization and nothing more.
     log.debug("Leaving privateKeyContent(). Raw.");
     return asBytes(priv);
@@ -653,7 +727,8 @@ function decodePkcs8(der) {
   }
   var content = new Uint8Array(
       parsed.result.valueBlock.value[2].valueBlock.valueHexView);
-  if (entry.family === 'SLH-DSA' || entry.family === 'Composite ML-DSA') {
+  if (entry.family === 'SLH-DSA' || entry.family === 'Composite ML-DSA' ||
+      entry.family === 'Composite ML-KEM') {
     log.debug("Leaving decodePkcs8(). Raw private key.");
     return { alg: entry.id, entry: entry, priv: content, expanded: null,
              form: 'raw' };
@@ -897,7 +972,7 @@ function compositeMessage(cfg, message) {
   return out;
 }
 
-async function signComposite(cfg, message, priv) {
+function signComposite(cfg, message, priv) {
   log.debug("Entering signComposite(). alg=" + cfg.name);
   var halves = splitCompositePrivate(cfg, priv);
   var mPrime = compositeMessage(cfg, message);
@@ -931,7 +1006,7 @@ async function signComposite(cfg, message, priv) {
   return concatBytes(asBytes(mldsaSig), tradSig);
 }
 
-async function verifyComposite(cfg, sig, message, pub) {
+function verifyComposite(cfg, sig, message, pub) {
   log.debug("Entering verifyComposite(). alg=" + cfg.name);
   var pubHalves;
   var sigHalves;
@@ -992,6 +1067,216 @@ async function verifyComposite(cfg, sig, message, pub) {
 }
 
 // ---------------------------------------------------------------------------
+// Composite ML-KEM: key generation, encapsulation and decapsulation. All of it
+// is synchronous, because XML Encryption's engine (common/xmldsig.js) calls
+// its `opts.kem` synchronously and nothing here needs Web Crypto.
+// ---------------------------------------------------------------------------
+function compositeKemCfg(algId) {
+  log.debug("Entering compositeKemCfg(). alg=" + algId);
+  var entry = alg(algId);
+  if (!entry || entry.family !== 'Composite ML-KEM') {
+    log.debug("Leaving compositeKemCfg(). Not a composite KEM.");
+    throw new Error(algId + ' is not a composite ML-KEM algorithm this ' +
+        'build knows. It has the three of ' +
+        'draft-ietf-lamps-pq-composite-kem-24 that rcbj/iya-sts#2696 names.');
+  }
+  log.debug("Leaving compositeKemCfg().");
+  return entry.compositeKem;
+}
+
+function kemPublicLength(cfg) {
+  log.debug("Entering kemPublicLength().");
+  log.debug("Leaving kemPublicLength().");
+  return KEM_SIZES[cfg.mlkem].publicKey + cfg.trad.pubLen;
+}
+
+function kemCiphertextLength(cfg) {
+  log.debug("Entering kemCiphertextLength().");
+  log.debug("Leaving kemCiphertextLength().");
+  return cfg.mlkemCt + cfg.trad.pubLen;
+}
+
+// The traditional public key for a traditional private key, in section 5's
+// encoding: an uncompressed point, or X25519's 32 bytes.
+function kemTradPublic(cfg, tradSk) {
+  log.debug("Entering kemTradPublic(). kind=" + cfg.trad.kind);
+  if (cfg.trad.kind === 'x25519') {
+    log.debug("Leaving kemTradPublic(). X25519.");
+    return asBytes(x25519.getPublicKey(asBytes(tradSk)));
+  }
+  var info = TRAD_EC[cfg.trad.curve];
+  var out = asBytes(info.curve.getPublicKey(
+      ecScalarFromDer(cfg.trad, tradSk), false));
+  log.debug("Leaving kemTradPublic(). ECDH.");
+  return out;
+}
+
+// The traditional shared secret: X25519's K, or ECDH's Z — the x-coordinate
+// alone, which is what SP 800-56A 5.7.1.2 calls the shared secret and what
+// the draft feeds the combiner. noble answers a compressed point; its first
+// byte is the sign of y and is not part of Z.
+function kemTradSecret(cfg, scalar, peerPub) {
+  log.debug("Entering kemTradSecret(). kind=" + cfg.trad.kind);
+  if (cfg.trad.kind === 'x25519') {
+    var k = asBytes(x25519.getSharedSecret(asBytes(scalar), asBytes(peerPub)));
+    log.debug("Leaving kemTradSecret(). X25519.");
+    return k;
+  }
+  var info = TRAD_EC[cfg.trad.curve];
+  var point = asBytes(info.curve.getSharedSecret(asBytes(scalar),
+      asBytes(peerPub), true));
+  log.debug("Leaving kemTradSecret(). ECDH.");
+  return point.slice(1, 1 + info.fieldLen);
+}
+
+function splitCompositeKemPrivate(cfg, priv) {
+  log.debug("Entering splitCompositeKemPrivate().");
+  var all = asBytes(priv);
+  var seedLen = KEM_SIZES[cfg.mlkem].seed;
+  if (all.length <= seedLen) {
+    log.debug("Leaving splitCompositeKemPrivate(). Too short.");
+    throw new Error('A ' + cfg.name + ' private key is a ' + seedLen +
+        '-byte ML-KEM seed followed by the traditional key; this one is ' +
+        all.length + ' bytes in total.');
+  }
+  log.debug("Leaving splitCompositeKemPrivate().");
+  return { seed: all.slice(0, seedLen), trad: all.slice(seedLen) };
+}
+
+function compositeKemKeyPair(algId) {
+  log.debug("Entering compositeKemKeyPair(). alg=" + algId);
+  var cfg = compositeKemCfg(algId);
+  var seed = bytes.randomBytes(KEM_SIZES[cfg.mlkem].seed);
+  var mlPub = asBytes(KEM_SIZES[cfg.mlkem].prim.keygen(seed).publicKey);
+  var tradSk;
+  if (cfg.trad.kind === 'x25519') {
+    tradSk = asBytes(x25519.utils.randomPrivateKey());
+  } else {
+    tradSk = ecPrivateKeyDer(cfg.trad,
+        TRAD_EC[cfg.trad.curve].curve.utils.randomPrivateKey());
+  }
+  var out = {
+    pub: concatBytes(mlPub, kemTradPublic(cfg, tradSk)),
+    priv: concatBytes(asBytes(seed), tradSk)
+  };
+  log.debug("Leaving compositeKemKeyPair().");
+  return out;
+}
+
+function compositeKemPublicFromPrivate(algId, priv) {
+  log.debug("Entering compositeKemPublicFromPrivate(). alg=" + algId);
+  var cfg = compositeKemCfg(algId);
+  var halves = splitCompositeKemPrivate(cfg, priv);
+  var mlPub = asBytes(KEM_SIZES[cfg.mlkem].prim.keygen(halves.seed)
+      .publicKey);
+  var out = concatBytes(mlPub, kemTradPublic(cfg, halves.trad));
+  log.debug("Leaving compositeKemPublicFromPrivate().");
+  return out;
+}
+
+// Section 4's Encaps. The traditional half is an ephemeral key pair on the
+// recipient's curve, whose public key IS tradCT.
+function compositeKemEncapsulate(algId, pub) {
+  log.debug("Entering compositeKemEncapsulate(). alg=" + algId);
+  var cfg = compositeKemCfg(algId);
+  var all = asBytes(pub);
+  if (all.length !== kemPublicLength(cfg)) {
+    log.debug("Leaving compositeKemEncapsulate(). Wrong key length.");
+    throw new Error('A ' + cfg.name + ' public key is ' +
+        kemPublicLength(cfg) + ' bytes and this one is ' + all.length + '.');
+  }
+  var mlLen = KEM_SIZES[cfg.mlkem].publicKey;
+  var mlPub = all.slice(0, mlLen);
+  var tradPub = all.slice(mlLen);
+  var ml = KEM_SIZES[cfg.mlkem].prim.encapsulate(mlPub);
+  var ephemeral;
+  if (cfg.trad.kind === 'x25519') {
+    ephemeral = asBytes(x25519.utils.randomPrivateKey());
+  } else {
+    ephemeral = asBytes(TRAD_EC[cfg.trad.curve].curve.utils
+        .randomPrivateKey());
+  }
+  var tradCt = cfg.trad.kind === 'x25519'
+    ? asBytes(x25519.getPublicKey(ephemeral))
+    : asBytes(TRAD_EC[cfg.trad.curve].curve.getPublicKey(ephemeral, false));
+  var tradSs = kemTradSecret(cfg, ephemeral, tradPub);
+  var ss = pqc.kemCombiner(ml.sharedSecret, tradSs, tradCt, tradPub,
+                           cfg.label);
+  log.debug("Leaving compositeKemEncapsulate().");
+  return { ciphertext: concatBytes(asBytes(ml.cipherText), tradCt),
+           sharedSecret: asBytes(ss) };
+}
+
+// Section 4's Decaps. A wrong ML-KEM key is implicit rejection (a different
+// secret, no error), so the wrong key of the right type surfaces only where
+// the derived key is used — at an AEAD tag. A malformed traditional point is
+// refused here, by the curve.
+function compositeKemDecapsulate(algId, ciphertext, priv) {
+  log.debug("Entering compositeKemDecapsulate(). alg=" + algId);
+  var cfg = compositeKemCfg(algId);
+  var ct = asBytes(ciphertext);
+  if (ct.length !== kemCiphertextLength(cfg)) {
+    log.debug("Leaving compositeKemDecapsulate(). Wrong ciphertext length.");
+    throw new Error('A ' + cfg.name + ' ciphertext is ' +
+        kemCiphertextLength(cfg) + ' bytes and this one is ' + ct.length +
+        '.');
+  }
+  var halves = splitCompositeKemPrivate(cfg, priv);
+  var prim = KEM_SIZES[cfg.mlkem].prim;
+  var kp = prim.keygen(halves.seed);
+  var mlSs = prim.decapsulate(ct.slice(0, cfg.mlkemCt), kp.secretKey);
+  var tradCt = ct.slice(cfg.mlkemCt);
+  var tradPub = kemTradPublic(cfg, halves.trad);
+  var scalar = cfg.trad.kind === 'x25519'
+    ? halves.trad : ecScalarFromDer(cfg.trad, halves.trad);
+  var tradSs = kemTradSecret(cfg, scalar, tradCt);
+  var ss = pqc.kemCombiner(mlSs, tradSs, tradCt, tradPub, cfg.label);
+  log.debug("Leaving compositeKemDecapsulate().");
+  return asBytes(ss);
+}
+
+// A synchronous signature and verification for the callers that cannot
+// await — common/xmldsig.js calls `opts.signer` and `opts.verifier` in line.
+// Every family but an RSA composite is synchronous already; sign() and
+// verify() below stay the asynchronous API every other caller uses.
+function signSync(algId, message, priv) {
+  log.debug("Entering signSync(). alg=" + algId);
+  var entry = alg(algId);
+  if (!entry || entry.use !== 'sig') {
+    log.debug("Leaving signSync(). Not a signature algorithm.");
+    throw new Error(algId + ' is not a post-quantum signature algorithm ' +
+        'this build can sign with.');
+  }
+  if (entry.family === 'Composite ML-DSA') {
+    var composite = signComposite(entry.composite, message, priv);
+    log.debug("Leaving signSync(). Composite.");
+    return composite;
+  }
+  var sig = pqc.signWithPriv(entry.id, asBytes(message), asBytes(priv));
+  log.debug("Leaving signSync(). " + entry.family + ".");
+  return asBytes(sig);
+}
+
+function verifySync(algId, sig, message, pub) {
+  log.debug("Entering verifySync(). alg=" + algId);
+  var entry = alg(algId);
+  if (!entry || entry.use !== 'sig') {
+    log.debug("Leaving verifySync(). Not a signature algorithm.");
+    throw new Error(algId + ' is not a post-quantum signature algorithm ' +
+        'this build can verify with.');
+  }
+  if (entry.family === 'Composite ML-DSA') {
+    var ok = verifyComposite(entry.composite, sig, message, pub);
+    log.debug("Leaving verifySync(). Composite.");
+    return ok;
+  }
+  var pure = pqc.verifyWithPub(entry.id, asBytes(sig), asBytes(message),
+      asBytes(pub));
+  log.debug("Leaving verifySync(). " + entry.family + ".");
+  return !!pure;
+}
+
+// ---------------------------------------------------------------------------
 // The public API: one keygen, one sign, one verify, whatever the family.
 // ---------------------------------------------------------------------------
 async function generateKeyPair(algId) {
@@ -1005,6 +1290,11 @@ async function generateKeyPair(algId) {
     var composite = await generateCompositeKeyPair(entry.composite);
     log.debug("Leaving generateKeyPair(). Composite.");
     return { alg: algId, pub: composite.pub, priv: composite.priv };
+  }
+  if (entry.family === 'Composite ML-KEM') {
+    var kemPair = compositeKemKeyPair(entry.id);
+    log.debug("Leaving generateKeyPair(). Composite ML-KEM.");
+    return { alg: algId, pub: kemPair.pub, priv: kemPair.priv };
   }
   if (entry.family === 'ML-KEM') {
     var seed = bytes.randomBytes(KEM_SIZES[entry.id].seed);
@@ -1026,6 +1316,10 @@ function publicFromPrivate(algId, priv) {
   if (!entry) {
     log.debug("Leaving publicFromPrivate(). Unknown algorithm.");
     throw new Error('Not a post-quantum algorithm this build knows: ' + algId);
+  }
+  if (entry.family === 'Composite ML-KEM') {
+    log.debug("Leaving publicFromPrivate(). Composite ML-KEM.");
+    return compositeKemPublicFromPrivate(entry.id, priv);
   }
   if (entry.family === 'ML-KEM') {
     log.debug("Leaving publicFromPrivate(). ML-KEM.");
@@ -1076,7 +1370,7 @@ async function sign(algId, message, priv) {
         'this build can sign with.');
   }
   if (entry.family === 'Composite ML-DSA') {
-    var composite = await signComposite(entry.composite, message, priv);
+    var composite = signComposite(entry.composite, message, priv);
     log.debug("Leaving sign(). Composite.");
     return composite;
   }
@@ -1101,7 +1395,7 @@ async function verify(algId, sig, message, pub) {
         'this build can verify with.');
   }
   if (entry.family === 'Composite ML-DSA') {
-    var ok = await verifyComposite(entry.composite, sig, message, pub);
+    var ok = verifyComposite(entry.composite, sig, message, pub);
     log.debug("Leaving verify(). Composite.");
     return ok;
   }
@@ -1132,7 +1426,8 @@ var FAMILY_SPECS = {
   'ML-DSA': 'RFC.9881',
   'SLH-DSA': 'RFC.9909',
   'ML-KEM': 'RFC.9935',
-  'Composite ML-DSA': 'I-D.lamps-composite-sigs'
+  'Composite ML-DSA': 'I-D.lamps-composite-sigs',
+  'Composite ML-KEM': 'I-D.lamps-composite-kem'
 };
 
 // The sentence a pane renders beside a draft algorithm, from pqc.js's one
@@ -1155,6 +1450,9 @@ function labelFor(algId) {
   var label;
   if (entry.family === 'Composite ML-DSA') {
     label = entry.composite.name.replace(/^id-/, '') + ' (composite, draft)';
+  } else if (entry.family === 'Composite ML-KEM') {
+    label = entry.compositeKem.name.replace(/^id-/, '') +
+        ' (composite key establishment, draft)';
   } else if (entry.family === 'ML-KEM') {
     label = entry.name + ' (key establishment)';
   } else {
@@ -1172,6 +1470,7 @@ module.exports = {
   KEM_SIZES: KEM_SIZES,
   COMPOSITE_ALGS: COMPOSITE_ALGS,
   COMPOSITE_MISSING: COMPOSITE_MISSING,
+  COMPOSITE_KEM_ALGS: COMPOSITE_KEM_ALGS,
   COMPOSITE_PREFIX: COMPOSITE_PREFIX,
   alg: alg,
   algForOid: algForOid,
@@ -1193,6 +1492,11 @@ module.exports = {
   publicFromPrivate: publicFromPrivate,
   sign: sign,
   verify: verify,
+  signSync: signSync,
+  verifySync: verifySync,
+  // composite ML-KEM (draft-ietf-lamps-pq-composite-kem-24)
+  compositeKemEncapsulate: compositeKemEncapsulate,
+  compositeKemDecapsulate: compositeKemDecapsulate,
   // exported for tests/pki_pqc_x509.js, which asserts the composite splits
   // and the message representative against the draft's own definitions
   compositeMessage: compositeMessage,

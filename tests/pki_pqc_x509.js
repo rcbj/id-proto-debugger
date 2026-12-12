@@ -231,7 +231,12 @@ function theRegistryMatchesTheStandards() {
     "mldsa87-ed448-shake256": "1.3.6.1.5.5.7.6.51",
     "mldsa87-rsa3072-pss-sha512": "1.3.6.1.5.5.7.6.52",
     "mldsa87-rsa4096-pss-sha512": "1.3.6.1.5.5.7.6.53",
-    "mldsa87-ecdsa-p521-sha512": "1.3.6.1.5.5.7.6.54"
+    "mldsa87-ecdsa-p521-sha512": "1.3.6.1.5.5.7.6.54",
+    // draft-ietf-lamps-pq-composite-kem-24 section 7 (key establishment;
+    // rcbj/iya-sts#2696's three).
+    "mlkem768-x25519-sha3-256": "1.3.6.1.5.5.7.6.58",
+    "mlkem768-ecdh-p256-sha3-256": "1.3.6.1.5.5.7.6.59",
+    "mlkem1024-ecdh-p384-sha3-256": "1.3.6.1.5.5.7.6.63"
   };
   const ids = pqx.algIds();
   assert.deepStrictEqual(ids.slice().sort(), Object.keys(expected).sort(),
@@ -306,7 +311,7 @@ async function everyKeyEncodesAsTheRfcsSayAndOpensslAgrees() {
 
     if (!oracle.available()) continue;
     // And OpenSSL reads it too, which is the half that matters.
-    const name = familyOf(algId) === "Composite ML-DSA" ? null : algId;
+    const name = /^Composite /.test(familyOf(algId)) ? null : algId;
     if (name) {
       assert.strictEqual(oracle.keyTypeOf(pair.publicPem), name,
         algId + ": OpenSSL 3.5 does not read this SubjectPublicKeyInfo as " +
@@ -974,6 +979,8 @@ async function everyProfileTakesAPostQuantumKey() {
 //   SLH-DSA           RFC 9909             keyCertSign, cRLSign
 //   Composite ML-DSA  draft-ietf-lamps-pq-composite-sigs-19 (the same four)
 //   ML-KEM            RFC 9935             keyEncipherment, and nothing else
+//   Composite ML-KEM  draft-ietf-lamps-pq-composite-kem-24 section 6.2 (the
+//                     same: keyEncipherment alone)
 //
 // The profiles are written for RSA, so a signature key keeps the profile's
 // signature bits and loses the rest, and an ML-KEM key gets keyEncipherment
@@ -998,7 +1005,7 @@ function expectedPostQuantumKeyUsage(profileId, family) {
       family);
   const wanted = x509.profile(profileId).keyUsage || [];
   let out;
-  if (family === "ML-KEM") {
+  if (family === "ML-KEM" || family === "Composite ML-KEM") {
     const encrypts = wanted.some(function (u) {
       return u === "keyEncipherment" || u === "dataEncipherment" ||
           u === "keyAgreement";

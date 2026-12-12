@@ -99,14 +99,52 @@ asserting `signatureValid === false` there fails against a *correct* engine.
 
 ## What is deliberately absent
 
-* **The composite ML-DSA + traditional algorithms** of
-  `draft-ietf-jose-pq-composite-sigs` have no XML identifiers anywhere. They are
-  absent rather than invented: an identifier this project made up would be a
-  signature nothing else on earth can verify, which is the opposite of what a
-  debugger is for. (The mock STS and the JOSE pages *do* speak them — over
-  JOSE, where they have registered names.)
+* **The composite ML-DSA + traditional algorithms** have no XML identifiers in
+  any RFC or draft. Two of them are now offered anyway, under PROVISIONAL
+  identifiers agreed with iya-sts — see the next section. The rest stay
+  absent.
 * **HashML-DSA**, FIPS 204's pre-hashed variant, has no identifiers in the
   draft — section 3.3.15 says the pure variant is what these URIs name.
+
+## Composite signatures and composite KEMs: PROVISIONAL identifiers
+
+**rcbj's decision of 2026-12-12 (rcbj/iya-sts#2696).** No RFC or draft
+names a composite ML-DSA SignatureMethod or a composite ML-KEM key
+encapsulation for XML, so this debugger and iya-sts share five
+identifiers of their own, in the namespace the draft above uses:
+
+| Identifier (`http://www.w3.org/2026/08/xmldsig-more#…`) | What it is |
+|---|---|
+| `ml-dsa-65-es384` | RFC 10073 `id-MLDSA65-ECDSA-P384-SHA512` |
+| `ml-dsa-87-es384` | RFC 10073 `id-MLDSA87-ECDSA-P384-SHA512` |
+| `ml-kem-768-x25519` | draft-ietf-lamps-pq-composite-kem-24 `id-MLKEM768-X25519-SHA3-256` |
+| `ml-kem-768-p256` | draft-ietf-lamps-pq-composite-kem-24 `id-MLKEM768-ECDH-P256-SHA3-256` |
+| `ml-kem-1024-p384` | draft-ietf-lamps-pq-composite-kem-24 `id-MLKEM1024-ECDH-P384-SHA3-256` |
+
+**They will change when a standard assigns real ones.** Every menu that
+offers them says "provisional / draft", and a document signed or
+encrypted under one is readable by this debugger and iya-sts and by
+nothing else. They are spelled once, in `common/xmldsig.js`'s
+`PROVISIONAL_XML_URIS`.
+
+* **The signature** is RFC 10073's, over the canonicalized SignedInfo,
+  with an empty context: the ML-DSA signature followed by a DER
+  ECDSA-Sig-Value, so its length varies by a few bytes. The DigestMethod
+  is SHA-512. The key and certificate are RFC 10073's: a composite key
+  generated on the [PKI page](pki.md) signs, and its certificate goes in
+  `X509Data`; a bare key goes in `dsig11:DEREncodedKeyValue`.
+* **The KEM** is used exactly like `ml-kem-*` below — the composite
+  ciphertext in the `CipherValue`, HKDF-SHA256 with an empty salt and
+  `kemUri|cipherUri` as Info, AES-256-GCM. The recipient's key is the raw
+  composite public key (ML-KEM's, then the X25519 key or the uncompressed
+  EC point); its private key is the 64-byte ML-KEM seed followed by the
+  traditional private key. The PKI page issues key-encipherment
+  certificates for all three (`keyEncipherment` alone, section 6.2 of the
+  draft).
+* **Held to the documents' own vectors**: `tests/xmldsig_composite.js`
+  verifies RFC 10073's signatures and decapsulates Appendix G's
+  ciphertexts to their published secrets, and round-trips each algorithm
+  through the SAML, WS-Federation and WS-Trust pages' key handling.
 
 ## The encryption half: ML-KEM (section 3.6.9)
 
