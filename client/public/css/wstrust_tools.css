@@ -178,3 +178,45 @@ textarea.wst-map,
 .wst-xpath-added {
   margin-top: 2px;
 }
+
+/* Each XPath map is a list of rows, one expression to a row, as the iya-sts
+   console draws a list-valued field: a text box and a bin per row, and a +
+   under them (wstrust_tools.js renderMapRows()). */
+/* The textarea under a map's rows holds its value and is never shown: a
+   page stylesheet gives field textareas a display, which would beat the
+   hidden attribute. */
+textarea.wst-map[hidden] {
+  display: none;
+}
+.wst-map-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wst-map-item {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.wst-map-expr {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: monospace;
+  font-size: 0.8em;
+}
+.wst-map-drop {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  line-height: 0;
+}
+.wst-map-grow {
+  align-self: flex-start;
+  min-width: 2.2em;
+}
+.wst-map-none {
+  font-size: 0.82em;
+  font-style: italic;
+  color: #666;
+}
