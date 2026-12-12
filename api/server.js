@@ -2289,6 +2289,7 @@ app.post('/revoke', model.route('oauthRevoke'), (req, res) => {
  * @property {string} resource - Target resource URI
  * @property {string} audience - Target service logical name
  * @property {string} scope - Requested scope
+ * @property {string} exchange_semantics - iya-sts extension (delegation|impersonation)
  * @property {string} client_id - The OAuth2 client identifier
  * @property {string} client_secret - The client secret for a confidential client
  * @property {boolean} sslValidate - Validate the token endpoint SSL/TLS certificate
@@ -2328,6 +2329,9 @@ app.post('/tokenexchange', model.route('oauthTokenExchange'), (req, res) => {
     addParam('resource', body.resource);
     addParam('audience', body.audience);
     addParam('scope', body.scope);
+    // iya-sts's extension (delegation | impersonation), not RFC 8693's.
+    // Forwarded as typed, like every other parameter here (#672).
+    addParam('exchange_semantics', body.exchange_semantics);
     if (auth_style) {
       // POST body authentication.
       addParam('client_id', clientId);

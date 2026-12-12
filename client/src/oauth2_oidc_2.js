@@ -40,6 +40,11 @@ const rfc6750 = require("./rfc6750");
 const oauthScope = require("./oauth_scope");
 // Client secrets and passwords are never stored; see secret_storage.js.
 const secretStorage = require("./secret_storage");
+// The Token Exchange pane's chain controls (#672): the next hop's subject
+// token and a tier's own actor token. No DOM.
+const exchangeHops = require("./token_exchange_hops");
+// The decoded view of the issued token, one hook per claim (#672).
+const claimView = require("./claim_view");
 
 const TOKEN_HISTORY_LIMIT = 1000;
 const OPERATION_HISTORY_LIMIT = 1000;
@@ -53,6 +58,12 @@ var useFrontEnd = false;
 var useRefreshFrontEnd = false;
 var useRevocationFrontEnd = false;
 var useTokenExchangeFrontEnd = false;
+// The response of the last exchange that issued a token, for "Use as next
+// subject token", and which hop of a chain the pane is on. Both are this page
+// load's only: a chain is walked in one sitting, and a token kept from an
+// earlier visit is in localStorage under tokenexchange_access_token already.
+var lastTokenExchangeIssued = null;
+var tokenExchangeHop = 1;
 var refreshTokenUsed = false;
 // The tokens an implicit or hybrid flow returned on the authorization response,
 // as resolved by recreateUniqueGrantFlowElements(). document.ready() reads it
@@ -1001,7 +1012,7 @@ function selectCurrentlyViewingTab(name) {
 function selectTokenExchangeResultTab(name) {
   log.debug("Entering selectTokenExchangeResultTab(). name=" + name);
   var picked = selectPaneTab("tokenexchange_result",
-                             ["result", "http", "tokens"], name);
+                             ["result", "http", "tokens", "claims"], name);
   log.debug("Leaving selectTokenExchangeResultTab().");
   return picked;
 }
@@ -1198,7 +1209,9 @@ function attachTabsToTokenExchangeResults(tokens) {
     onSelect: selectTokenExchangeResultTab,
     extraTabs: [
       { name: "tokens", label: "Tokens",
-        node: tokenExchangeTokensPanel(tokens) } ] });
+        node: tokenExchangeTokensPanel(tokens) },
+      { name: "claims", label: "Claims",
+        node: tokenExchangeClaimsPanel(tokens) } ] });
   log.debug("Leaving attachTabsToTokenExchangeResults().");
 }
 
@@ -1329,6 +1342,34 @@ function tokenExchangeTokensPanel(tokens) {
              "</table>";
   node.innerHTML = html;
   log.debug("Leaving tokenExchangeTokensPanel().");
+  return node;
+}
+
+// The Claims panel (#672): the token this exchange issued, decoded, one row
+// per claim with a stable hook (`#tokenexchange_claims [data-claim="aud"]`,
+// `[data-claim="act.act"]`), and a nested act drawn as the actor chain. A
+// token that is not a JWT (an opaque access token, a JWE) has no claims to
+// show, and the panel says so rather than looking empty.
+function tokenExchangeClaimsPanel(tokens) {
+  log.debug("Entering tokenExchangeClaimsPanel().");
+  var node = httpNode("div", null);
+  node.id = "tokenexchange_claims";
+  if (!tokens || !tokens.access_token) {
+    node.appendChild(httpNode("div", "dbg-http-note",
+        "No claims. This exchange issued no token."));
+    log.debug("Leaving tokenExchangeClaimsPanel(). Nothing issued.");
+    return node;
+  }
+  var payload = claimView.decodePayload(tokens.access_token);
+  // Every value in it was escaped by claim_view.js; DOMPurify is the
+  // second line, as for every other generated pane on this page.
+  node.innerHTML = DOMPurify.sanitize(
+      "<p><em>The claims of the token this exchange issued.</em></p>" +
+      claimView.renderClaimsTable(payload, {
+        id: "tokenexchange_claims_table",
+        empty: "The issued token is not a JWT, so it has no claims to " +
+               "show here. Introspect it to read what it stands for." }));
+  log.debug("Leaving tokenExchangeClaimsPanel().");
   return node;
 }
 
@@ -4173,10 +4214,12 @@ $(document).ready(function() {
     "#tokenexchange_client_id, #tokenexchange_client_secret")
     .on("input change", recalculateTokenExchangeRequestDescription);
   $("#tokenexchange_subject_token_type, #tokenexchange_actor_token_type, " +
-    "#tokenexchange_requested_token_type")
+    "#tokenexchange_requested_token_type, " +
+    "#tokenexchange_exchange_semantics")
     .on("change", recalculateTokenExchangeRequestDescription);
   setTokenExchangeType();
   populateTokenExchangeSubjectWithLatestAccessToken();
+  restoreTokenExchangeIssued();
 
   if (!window.location.search) {
     expandPane('#step3');
@@ -6789,6 +6832,13 @@ function buildInternalTokenExchangeRequestMessage() {
     auth_style: getLSBooleanItem("tokenexchange_post_auth_style"),
     sslValidate: sslValidate
   };
+  // iya-sts's extension, sent only when chosen. The menu holds nothing else,
+  // so exchangeSemantics() never throws on what it reads here.
+  var semantics = exchangeHops.exchangeSemantics(
+      $("#tokenexchange_exchange_semantics").val() || "");
+  if (semantics) {
+    formData.exchange_semantics = semantics;
+  }
   // Only include the actor token for delegation (RFC 8693 Section 2.1).
   if (delegation) {
     formData.actor_token = $("#tokenexchange_actor_token").val();
@@ -6876,6 +6926,8 @@ function tokenExchangeButtonClick() {
     bodyParams = appendFormParam(bodyParams, "resource", formData.resource);
     bodyParams = appendFormParam(bodyParams, "audience", formData.audience);
     bodyParams = appendFormParam(bodyParams, "scope", formData.scope);
+    bodyParams = appendFormParam(bodyParams, "exchange_semantics",
+        formData.exchange_semantics);
     if (formData.auth_style) {
       // POST body: send client credentials as request parameters.
       bodyParams = appendFormParam(bodyParams, "client_id", formData.client_id);
@@ -7125,6 +7177,7 @@ function displayTokenExchangeResult(message, isError, tokens) {
     markAccessTokenScheme("#tokenexchange_endpoint_result", "raw");
   }
   rememberTokenExchangeTokens(tokens);
+  noteTokenExchangeIssued(tokens);
   expandPane("#tokenexchange_endpoint_result");
   log.debug("Leaving displayTokenExchangeResult().");
 }
@@ -7167,6 +7220,8 @@ function recalculateTokenExchangeRequestDescription() {
   addLine("resource", $("#tokenexchange_resource").val());
   addLine("audience", $("#tokenexchange_audience").val());
   addLine("scope", $("#tokenexchange_scope").val());
+  addLine("exchange_semantics",
+          $("#tokenexchange_exchange_semantics").val());
   if (postAuthStyle) {
     addLine("client_id", clientId);
     if (!!clientSecret) {
@@ -7209,6 +7264,181 @@ function setHeaderAuthStyleTokenExchange() {
   localStorage.setItem("tokenexchange_post_auth_style", false);
   recalculateTokenExchangeRequestDescription();
   log.debug("Leaving setHeaderAuthStyleTokenExchange().");
+  return false;
+}
+
+// ---- Token Exchange chains (#672) ----
+//
+// A chain of exchanges is the pane used once per tier: hop 1's issued token is
+// hop 2's subject token, and in a delegation chain each tier presents a token
+// of its own as the actor token. The two buttons below do those two moves;
+// the rules are in token_exchange_hops.js, which has no DOM.
+
+// Kept by displayTokenExchangeResult(): the response when it issued a token,
+// and nothing when it did not, so the button never offers a token from an
+// exchange the pane now reports as refused.
+function noteTokenExchangeIssued(tokens) {
+  log.debug("Entering noteTokenExchangeIssued().");
+  if (tokens && typeof tokens === "object" && tokens.access_token) {
+    lastTokenExchangeIssued = {
+      access_token: String(tokens.access_token),
+      issued_token_type: tokens.issued_token_type ?
+          String(tokens.issued_token_type) : "" };
+  } else {
+    lastTokenExchangeIssued = null;
+  }
+  $("#tokenexchange_use_as_subject").prop("disabled",
+      !lastTokenExchangeIssued);
+  log.debug("Leaving noteTokenExchangeIssued(). issued=" +
+            !!lastTokenExchangeIssued);
+}
+
+// On load: a token an earlier exchange issued is still in storage, so the
+// chain can be picked up where it was left. Its issued_token_type was not
+// kept, and an access token is what nearly every exchange issues.
+function restoreTokenExchangeIssued() {
+  log.debug("Entering restoreTokenExchangeIssued().");
+  var stored = localStorage.getItem("tokenexchange_access_token");
+  lastTokenExchangeIssued = stored ? { access_token: stored,
+      issued_token_type: exchangeHops.ACCESS_TOKEN_TYPE } : null;
+  $("#tokenexchange_use_as_subject").prop("disabled",
+      !lastTokenExchangeIssued);
+  log.debug("Leaving restoreTokenExchangeIssued(). stored=" + !!stored);
+}
+
+// "Use as next subject token": the issued token becomes the subject token of
+// the next hop, typed by its issued_token_type, and what belongs to the hop
+// just made — its audience, resource, actor token and the tier's secret — is
+// cleared for the next tier to fill in. The scope and the exchange type stay:
+// a chain usually asks for the same scope at every hop.
+function useIssuedTokenAsSubject() {
+  log.debug("Entering useIssuedTokenAsSubject().");
+  var next = exchangeHops.nextHopSubject(lastTokenExchangeIssued);
+  if (next.error) {
+    $("#tokenexchange_hop_note").text(next.error);
+    log.debug("Leaving useIssuedTokenAsSubject(). Nothing issued.");
+    return false;
+  }
+  $("#tokenexchange_subject_token").val(next.subject_token);
+  $("#tokenexchange_subject_token_type").val(next.subject_token_type);
+  $("#tokenexchange_audience").val("");
+  $("#tokenexchange_resource").val("");
+  $("#tokenexchange_actor_token").val("");
+  $("#tokenexchange_actor_status").text("");
+  $("#tokenexchange_client_secret").val("");
+  tokenExchangeHop += 1;
+  $("#tokenexchange_hop").text("Hop " + tokenExchangeHop);
+  $("#tokenexchange_hop_note").text("Hop " + tokenExchangeHop + ": the " +
+      "subject token is the token hop " + (tokenExchangeHop - 1) +
+      " issued. Fill in the next tier's Client ID and Client Secret, the " +
+      "Audience, and for delegation its actor token." +
+      (next.note ? " " + next.note : ""));
+  recalculateTokenExchangeRequestDescription();
+  log.debug("Leaving useIssuedTokenAsSubject(). hop=" + tokenExchangeHop);
+  return false;
+}
+
+function setActorTokenStatus(text, isError) {
+  log.debug("Entering setActorTokenStatus(). isError=" + isError);
+  $("#tokenexchange_actor_status")
+    .text(text)
+    .css("color", isError ? "#b00020" : "");
+  log.debug("Leaving setActorTokenStatus().");
+}
+
+function successfulActorTokenCall(data, textStatus, jqXHR) {
+  log.debug("Entering successfulActorTokenCall(). textStatus=" + textStatus);
+  var response = tokenExchangeBodyWithoutTrace(data);
+  if (typeof response === "string") {
+    try {
+      response = JSON.parse(response);
+    } catch (e) {
+      log.debug("Caught in successfulActorTokenCall(): " + e.message);
+      response = null;
+    }
+  }
+  var got = exchangeHops.actorTokenFrom(response);
+  if (got.error) {
+    setActorTokenStatus(got.error, true);
+    log.debug("Leaving successfulActorTokenCall(). No token.");
+    return;
+  }
+  $("#tokenexchange_actor_token").val(got.actor_token);
+  $("#tokenexchange_actor_token_type").val(got.actor_token_type);
+  setActorTokenStatus("Actor token obtained for " +
+      $("#tokenexchange_client_id").val() + " (client_credentials, HTTP " +
+      ((jqXHR && jqXHR.status) || 200) + ").", false);
+  recalculateTokenExchangeRequestDescription();
+  log.debug("Leaving successfulActorTokenCall().");
+}
+
+function errorActorTokenCall(jqXHR, status, error) {
+  log.debug("Entering errorActorTokenCall().");
+  log.error("The client_credentials call for an actor token failed. " +
+            "status=" + JSON.stringify(status));
+  var responseText = tokenErrorWithoutTrace(jqXHR).responseText;
+  var body = null;
+  try {
+    body = JSON.parse(responseText);
+  } catch (e) {
+    log.debug("Caught in errorActorTokenCall(): " + e.message);
+    body = null;
+  }
+  var got = exchangeHops.actorTokenFrom(body || {
+    error: error || "no response" });
+  setActorTokenStatus("HTTP " + ((jqXHR && jqXHR.status) || "") + ". " +
+      got.error, true);
+  log.debug("Leaving errorActorTokenCall().");
+}
+
+// "Get actor token (client credentials)": the tier whose Client ID and
+// Client Secret are in the pane obtains its own access token with the
+// client_credentials grant, at the pane's token endpoint, authenticated the
+// way the pane's Auth Style says, from the end the pane's Front/Back choice
+// says — the api's POST /tokenexchange forwards the grant type as typed, so
+// the proxied call is the same route and the same client authentication.
+function getActorTokenButtonClick() {
+  log.debug("Entering getActorTokenButtonClick().");
+  var formData = buildInternalTokenExchangeRequestMessage();
+  var request;
+  try {
+    request = exchangeHops.actorTokenRequest({
+      token_endpoint: formData.token_endpoint,
+      client_id: formData.client_id,
+      client_secret: formData.client_secret,
+      auth_style: formData.auth_style,
+      scope: $("#tokenexchange_actor_scope").val(),
+      sslValidate: formData.sslValidate });
+  } catch (e) {
+    log.debug("Caught in getActorTokenButtonClick(): " + e.message);
+    setActorTokenStatus(e.message, true);
+    log.debug("Leaving getActorTokenButtonClick(). Refused.");
+    return false;
+  }
+  setActorTokenStatus("Requesting an actor token for " + formData.client_id +
+      " (client_credentials)...", false);
+  if (useTokenExchangeFrontEnd) {
+    $.ajax({
+      type: "POST",
+      url: request.browser.url,
+      crossDomain: true,
+      headers: request.browser.headers,
+      data: request.browser.body,
+      success: successfulActorTokenCall,
+      error: errorActorTokenCall
+    });
+  } else {
+    $.ajax({
+      type: "POST",
+      url: appconfig.apiUrl + "/tokenexchange",
+      crossDomain: true,
+      contentType: "application/json; charset=utf-8",
+      data: JSON.stringify(request.api),
+      success: successfulActorTokenCall,
+      error: errorActorTokenCall
+    });
+  }
+  log.debug("Leaving getActorTokenButtonClick().");
   return false;
 }
 
@@ -7447,6 +7677,8 @@ module.exports = {
   setPostAuthStyleRevocation,
   setHeaderAuthStyleRevocation,
   tokenExchangeButtonClick,
+  useIssuedTokenAsSubject,
+  getActorTokenButtonClick,
   recalculateTokenExchangeRequestDescription,
   setInitiateTokenExchangeFromEnd,
   setPostAuthStyleTokenExchange,

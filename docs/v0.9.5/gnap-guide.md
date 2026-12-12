@@ -84,6 +84,25 @@ A pasted key must be JSON with a `d` member. Otherwise the status line says
 "Paste a private JWK. It needs d, or k for a symmetric key." or "That
 private key is not JSON." followed by the parser's message.
 
+### Named keys, one per tier
+
+A delegation chain is several client instances (a web application, a
+gateway, a bus), each with its own key, and each hop is signed by the tier
+that makes it. Name each key and switch between them:
+
+| Field or button | What it does |
+|---|---|
+| **Key name** | A name for the key in use, usually its tier (`webapp1`, `apigw1`). |
+| **Save as named key** | Keeps the key in use under that name. |
+| **Switch to this key** | Signs with the key chosen in the menu from now on; the public and private key boxes show it. |
+| **Delete** | Forgets the chosen named key. The key in use is unchanged. |
+
+**Signing as** under the row names the key in use, or says *an unnamed
+key* after **Generate** or **Use pasted key**. **Rotate the client key**
+on a named key keeps the name, with the new key under it. Named keys are
+private keys: they are kept in `localStorage` only while **Save the private
+key in this browser** is checked, and otherwise last as long as the page.
+
 ## Client certificate (mtls)
 
 Used only when **Proof** is **mtls (through the API)** (RFC 9635 section
@@ -137,6 +156,22 @@ anything from it into the form.
 | **Fill a sample** | Asks for subject information only (`subject.sub_id_formats: ["opaque"]`), with `interact.start` of `redirect` and `user_code`, and a `redirect` finish back to this page with a new nonce. It also writes that nonce into **Client finish nonce**. iya-sts grants it with no administrator involved. |
 | **Fill an SSF access sample** | The same, plus `access_token.access: ["ssf.read"]`: a token for iya-sts's Shared Signals transmitter. |
 | **Send grant request** | Signs the request with the client key and sends it to **Grant endpoint**. |
+| **Delegation: first hop, approved by the person** | The first hop of a chain: `access_token.access` for the next tier, with a `redirect` interaction the person approves and a new finish nonce. |
+| **Impersonation: present a user assertion** | `user.assertions: [{"format": "id_token", "value": ...}]` and no `interact` (RFC 9635 section 2.4). The value is **User assertion (ID Token)**, or when that is empty the latest ID Token the OAuth2 / OIDC workflow holds. |
+| **Delegation: derive a downstream token (RFC 9767)** | `existing_access_token` and `access_token.access`, no `interact` (RFC 9767 section 4). The token is **Token handed to this tier**, or when that is empty the **Access token**. |
+
+The three delegation templates keep the `access` array the request box
+already holds, so rights typed at one hop carry to the next; with none
+they start with one right to edit, `"EDIT: the next tier's access type"`.
+None of them names `client.key`: the key in use is added when you send,
+so switching keys is how a hop is signed by its tier.
+
+iya-sts reads them this way. For impersonation the ID Token's `aud` must
+name the client the presenting key belongs to, and that client must be
+allowed to skip interaction. A derived token's rights must be a subset of
+the original's, and it carries the deriving tier in a nested `act`
+(`urn:sts:client:<instance>`), with the original `grant_id` and a `cnf.jkt`
+naming the deriving tier's key.
 
 **Client finish nonce** is `interact.finish.nonce`, one input to the
 interaction hash.
@@ -221,7 +256,7 @@ Any other request proved with the same key.
 | Field or button | Default | What it does |
 |---|---|---|
 | **Method** | POST | Also GET, PATCH, DELETE and OPTIONS. |
-| **Fill introspection** | | `POST` to `/gnap/introspect` on the grant endpoint's origin, with `{"access_token": ...}` as the body and **GNAP token** cleared. |
+| **Fill introspection** | | `POST` to `/gnap/introspect` on the grant endpoint's origin, with `{"access_token": ..., "resource_server": {"key": ...}}` as the body (RFC 9767 section 3.1: the key in use, as the resource server's) and **GNAP token** cleared. |
 | **Fill a Shared Signals call** | | `GET` of `/ssf/stream` on the grant endpoint's origin, with the access token in **GNAP token** and no body. |
 | **URL** | empty | Where the call goes. |
 | **GNAP token** | empty | Sent as `Authorization: GNAP <token>`, and for a JWS proof bound in `ath`. |
@@ -229,11 +264,28 @@ Any other request proved with the same key.
 | **Send** | | Signs and sends. The status line says "Call answered HTTP " and the status. |
 
 Introspection is signed by the resource server's key, not by the client key
-that received the token. Paste that key into **Private key** and press
-**Use pasted key** before **Send**.
+that received the token. Switch to that key (a named key, or paste it and
+press **Use pasted key**) before **Fill introspection**, so the body names
+it, and then **Send**.
 
 With an SSF grant from iya-sts, **Fill a Shared Signals call** then **Send**
 answers 200. A token that was rotated away or revoked answers 401.
+
+## The issued token
+
+Under **Access token**:
+
+| Field or button | What it does |
+|---|---|
+| **Use issued token** | Hands the issued token to the next tier: it becomes **Token handed to this tier** (the derivation template's `existing_access_token`) and the signed call's **GNAP token**. |
+| **Issued token, as answered** | Read-only. The `access_token` object of the last grant response (its `access`, `expires_in`, `key`, `flags` and `manage`), with `subject` and `instance_id` when the response carried them. |
+| **Access token claims** | The access token decoded, one row per claim, with `act` drawn as the chain of actors and `grant_id`, `cnf.jkt` and `access` as rows of their own. An opaque token has no claims to show. The selectors are in [Token detail](oauth2-oidc/related-tools.md#the-claims-table-and-selectors-for-each-claim): the container is `#gnap_token_claims`. |
+
+A chain, hop by hop: as webapp1, **Delegation: first hop** (or
+**Impersonation**), **Send grant request**, approve; **Use issued token**;
+switch to apigw1's key, edit `access` for the next tier, **Delegation:
+derive a downstream token**, **Send grant request**; **Use issued token**
+again, and so on. Each derived token's claims show one more `act` level.
 
 ## Reading the results
 
@@ -317,8 +369,10 @@ In `localStorage`:
   class_id, both nonces, and the continue, access and management tokens and
   URIs. They are kept so a finish redirect back to this page can check the
   hash and carry on.
-* `gnap_private_jwk` and `gnap_mtls_key`, only while **Save the private key
-  in this browser** is checked.
+* `gnap_private_jwk`, `gnap_mtls_key` and `gnap_named_keys` (the named
+  keys), only while **Save the private key in this browser** is checked.
+* In `gnap_state` also the token handed to this tier and the name of the
+  key in use. **User assertion (ID Token)** is not stored.
 * `gnap_access_token`, written when you press **Inspect**.
 
 The page does not register a client or change the authorization server's

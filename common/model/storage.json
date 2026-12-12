@@ -348,6 +348,12 @@
       "area": "local"
     },
     {
+      "key": "gnap_named_keys",
+      "class": "ordinary",
+      "group": "client/src/gnap.js",
+      "area": "local"
+    },
+    {
       "key": "gnap_private_jwk",
       "class": "ordinary",
       "group": "client/src/gnap.js",

@@ -348,6 +348,37 @@ The most common refusal is `invalid_target`: the client is not allowed to ask
 for that audience. Providers usually need the exchange to be permitted for the
 pair of clients involved.
 
+### A chain of exchanges, hop by hop
+
+A request often passes through several tiers (a web application, an API
+gateway, a service bus, a back end), and each tier exchanges the token it
+received for one addressed to the next. The pane walks such a chain one hop
+at a time:
+
+* **Use as next subject token**, beside **Exchange Token**, puts the token
+  the last exchange issued into **Subject Token** and its
+  `issued_token_type` into **Subject Token Type**. It clears **Audience**,
+  **Resource**, **Actor Token** and **Client Secret**, which belong to the
+  hop just made, and counts the hop (**Hop 2**, **Hop 3**). Fill in the
+  next tier's **Client ID** and **Client Secret** and its audience, and
+  exchange again.
+* **Get actor token (client credentials)**, under **Actor Token** when the
+  exchange type is **Delegation**, gets the tier its own token: a
+  `client_credentials` grant at the pane's token endpoint, as the pane's
+  **Client ID** and **Client Secret**, authenticated the way **Auth Style**
+  says and sent from the end **Front/Back** says. The optional **Actor
+  scope** beside it is sent as `scope`. The token lands in **Actor Token**,
+  typed `access_token`, and the line under the button says what happened.
+* **Exchange Semantics (iya-sts extension)** sends `exchange_semantics`
+  (`delegation` or `impersonation`) when it is not blank. iya-sts reads it
+  to decide which a request is, rather than inferring it from whether an
+  actor token is present; other providers ignore it or refuse it.
+
+The request preview shows each of these as it will be sent. The results
+gain a **Claims** tab: the issued token's claims, one row per claim, with
+`act` drawn as the chain of actors (see
+[Token detail](related-tools.md#token-detail)).
+
 ## Related
 
 * [Using the OAuth2 / OIDC workflow](index.md): the common steps and panes.
