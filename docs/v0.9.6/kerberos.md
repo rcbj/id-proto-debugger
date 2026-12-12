@@ -108,6 +108,7 @@ One more thing about the pane's classes. `op_history.js` renders `saml-*` by def
 ```
   browser                                api/                    network
   common/krb5/*  ──── base64 ────►  POST /krb5/kdc  ──── TCP/UDP 88 ────►  KDC
+                                                     ──── HTTPS (MS-KKDCP) ──►  KDC proxy
   DER · messages · RFC 3961         address policy
   crypto · PAC · NDR · GSS          size + time caps
                  ◄─── base64 ────   TCP framing     ◄──────────────────
@@ -117,6 +118,30 @@ Two consequences worth knowing before proposing a change:
 
 * **One codec, not two.** The decoder page, the four live pages, the api's frame checks and the test suite all load `common/krb5/`. Protocol-aware endpoints (`POST /krb5/as`) would need a second implementation in `api/`, and two codecs drift.
 * **The api's endpoints are not a TCP proxy**, and the distinction is the whole of the security work — see `api/CLAUDE.md`. `POST /krb5/kdc` will only reach a port on its allowlist and only with bytes that parse as a KDC request; `POST /krb5/service` is **off unless configured** and checks the payload is a GSS-wrapped AP-REQ, because a service is not on port 88 and a port list cannot bound it.
+
+### The three transports: TCP, UDP and MS-KKDCP
+
+The **Transport** choice on the AS, TGS and delegation pages decides how `POST /krb5/kdc` reaches the KDC. The bytes the page builds are the same in all three; only the carriage differs.
+
+| Transport | What the api does | Bounded by |
+|---|---|---|
+| **TCP** (the default) | Opens a socket to the KDC host and port, writes the four-byte big-endian length and the message, and reads one framed reply. | The address policy, `krb5AllowedPorts`, the connect and call timeouts, the reply cap applied to the declared length. |
+| **UDP** | Sends one datagram and waits for one. A KDC whose reply will not fit answers `KRB_ERR_RESPONSE_TOO_BIG`, which is itself worth seeing. | The same, and a 64 KiB datagram. |
+| **MS-KKDCP (HTTPS)** (#671) | POSTs a `KDC-PROXY-MESSAGE` to the **KDC proxy URL** as `application/kerberos`, and reads the reply out of the same envelope. | Everything every caller-named fetch in the api obeys: the address policy, both timeouts, `maxContentLength`, `maxRedirects` and the `User-Agent`. And an `https` URL only. |
+
+**MS-KKDCP** is the Kerberos KDC Proxy Protocol: the message a client would send over TCP port 88 — length prefix included — wrapped in
+
+```
+KDC-PROXY-MESSAGE ::= SEQUENCE {
+  kerb-message    [0] OCTET STRING,         -- the TCP-framed request
+  target-domain   [1] KERB-REALM OPTIONAL,  -- the realm
+  dclocator-hint  [2] INTEGER OPTIONAL
+}
+```
+
+and carried over HTTPS. It is how a domain controller behind a firewall is reached in practice (Windows RD Gateway and DirectAccess publish one at `/KdcProxy`), and the mock STS serves one at `https://<host>:8081/KdcProxy`. Choosing it shows a **KDC proxy URL** field under the Transport select; the KDC host and port are not used, and the **Realm** field is sent as `target-domain`, because a proxy uses it to find a KDC. It is required.
+
+What the api still checks over MS-KKDCP: the payload must be an AS-REQ or a TGS-REQ (the same pre-flight as TCP), the URL must be `https` with no user name or password, and the reply goes through the same checks as a TCP reply — the reserved top bit of the length prefix, an empty reply, a declared length over the cap, and too few or too many bytes. There is no port allowlist for it, for the reason SPNEGO has none: a KDC proxy is on 443, or wherever its web server listens, and the policy that bounds an HTTP fetch already applies. The api's certificate check applies too; a request body may set `sslValidate: false`, which the pages do not.
 
 ---
 

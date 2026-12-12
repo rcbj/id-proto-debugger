@@ -301,6 +301,8 @@ async function onRequestServiceTicket() {
       host: val("krb_kdc_host").trim(),
       port: parseInt(val("krb_kdc_port"), 10) || 88,
       transport: val("krb_transport") || "tcp",
+      kdcProxyUrl: val("krb_kdc_proxy_url"),
+      realm: val("krb_realm").trim() || tgt.realm,
       message: built.request
     });
   } catch (e) {

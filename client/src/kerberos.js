@@ -108,6 +108,7 @@ function saveConfiguration() {
     localStorage.setItem(KEYS.KDC_HOST, val("krb_kdc_host"));
     localStorage.setItem(KEYS.KDC_PORT, val("krb_kdc_port"));
     localStorage.setItem(KEYS.TRANSPORT, val("krb_transport"));
+    localStorage.setItem(KEYS.KDC_PROXY_URL, val("krb_kdc_proxy_url"));
     localStorage.setItem(KEYS.PRINCIPAL, val("krb_principal"));
     localStorage.setItem(KEYS.ETYPES, val("krb_etypes"));
     localStorage.setItem(KEYS.SAVE_CCACHE, checked("krb_save_ccache") ? "1" :
@@ -162,6 +163,7 @@ function loadConfiguration() {
     krb_kdc_host: localStorage.getItem(KEYS.KDC_HOST),
     krb_kdc_port: localStorage.getItem(KEYS.KDC_PORT),
     krb_transport: localStorage.getItem(KEYS.TRANSPORT),
+    krb_kdc_proxy_url: localStorage.getItem(KEYS.KDC_PROXY_URL),
     krb_principal: localStorage.getItem(KEYS.PRINCIPAL),
     krb_etypes: localStorage.getItem(KEYS.ETYPES)
   };
@@ -198,6 +200,8 @@ async function sendToKdc(message) {
     host: val("krb_kdc_host").trim(),
     port: parseInt(val("krb_kdc_port"), 10) || 88,
     transport: val("krb_transport") || "tcp",
+    kdcProxyUrl: val("krb_kdc_proxy_url"),
+    realm: val("krb_realm"),
     message: message
   });
 }
@@ -989,6 +993,7 @@ window.onload = function () {
     });
   }
   loadConfiguration();
+  panes.wireTransportChoice();
   reportEnvironment();
   // Read before the first render, so the banner is painted by renderCache()
   // below rather than needing a second pass.
