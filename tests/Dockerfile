@@ -718,8 +718,8 @@ COPY --from=iyasts /usr/src/sts ./sts
 # either layout through module_paths.js — the same arrangement every other borrowed
 # module here uses. (api/ssrf_guard.js is not repeated: it is already copied
 # further down, and copying it twice is how the two lines drift apart.)
-COPY api/krb5_relay.js api/krb5_frame.js ./
-COPY tests/api_krb5_relay.js ./
+COPY api/krb5_relay.js api/krb5_frame.js api/krb5_kkdcp.js ./
+COPY tests/api_krb5_relay.js tests/api_krb5_kkdcp.js ./
 # The two LDAP tests. Unlike the Kerberos relay above, NOTHING out of api/ or
 # sts/ is copied for them: both drive the running services over HTTP — the api's
 # POST /ldap/* endpoints and the mock's GET /ldap views — rather than loading a

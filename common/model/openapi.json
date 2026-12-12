@@ -9186,7 +9186,45 @@
                 "type": "null"
               }
             ],
-            "description": "\"udp\" is UDP; anything else, or nothing, is TCP."
+            "description": "\"udp\" is UDP; \"kkdcp\" is MS-KKDCP, the KDC Proxy over HTTPS, to\nkdcProxyUrl; anything else, or nothing, is TCP. Over MS-KKDCP the\ntarget is the URL: host and port are not used."
+          },
+          "kdcProxyUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MS-KKDCP only: the KDC proxy's URL (https://kdc.example/KdcProxy).",
+            "x-checked-in-code": "api/krb5_kkdcp.js: required for kkdcp, an absolute https URL with no user name or password (EKRB5KKDCPURL); the outbound address policy and limits, as on every caller-named fetch (EBLOCKEDADDRESS)"
+          },
+          "realm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MS-KKDCP only: the realm, sent as the envelope's target-domain.",
+            "x-checked-in-code": "api/krb5_kkdcp.js: required for kkdcp, printable ASCII of at most 255 characters (EKRB5NOREALM)"
+          },
+          "sslValidate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MS-KKDCP only. Only false, or the string \"false\", turns off certificate\nchecks."
           }
         },
         "description": "A KDC request to relay: an AS-REQ or a TGS-REQ."
@@ -9293,12 +9331,17 @@
             "type": "string",
             "enum": [
               "tcp",
-              "udp"
+              "udp",
+              "kkdcp"
             ]
           },
           "resolved": {
             "type": "boolean",
             "description": "False when the host was an address literal."
+          },
+          "url": {
+            "type": "string",
+            "description": "MS-KKDCP only: the KDC proxy's URL."
           }
         },
         "description": "Where the relay connected."

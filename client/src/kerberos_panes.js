@@ -57,6 +57,9 @@ var KEYS = {
   KDC_HOST: "krb_kdc_host",
   KDC_PORT: "krb_kdc_port",
   TRANSPORT: "krb_transport",
+  // MS-KKDCP (#671): the KDC proxy's https URL, used when TRANSPORT is
+  // "kkdcp" and ignored otherwise.
+  KDC_PROXY_URL: "krb_kdc_proxy_url",
   PRINCIPAL: "krb_principal",
   ETYPES: "krb_etypes",
   SAVE_CCACHE: "krb_save_ccache",
@@ -629,12 +632,28 @@ async function post(path, body) {
 
 async function sendToKdc(options) {
   log.debug("Entering sendToKdc().");
-  var body = await post("/krb5/kdc", {
+  var transport = options.transport || "tcp";
+  var request = {
     host: options.host,
     port: options.port,
-    transport: options.transport || "tcp",
+    transport: transport,
     message: bytesToB64(options.message)
-  });
+  };
+  if (transport === "kkdcp") {
+    // MS-KKDCP goes to a URL, and its envelope names the realm. A page that
+    // does not pass them has them in its fields, which every page with the
+    // transport choice does. The api does not use host over MS-KKDCP, but
+    // still requires it, so the proxy's host name stands in when the KDC
+    // host field is empty.
+    request.kdcProxyUrl = (options.kdcProxyUrl !== undefined ?
+      String(options.kdcProxyUrl) : val(KEYS.KDC_PROXY_URL)).trim();
+    request.realm = (options.realm !== undefined ? String(options.realm) :
+      val(KEYS.REALM)).trim();
+    if (!request.host) {
+      request.host = hostOfUrl(request.kdcProxyUrl) || "kdc-proxy";
+    }
+  }
+  var body = await post("/krb5/kdc", request);
   log.debug("Leaving sendToKdc(). reply=" + body.replyMessage);
   return {
     reply: b64ToBytes(body.reply),
@@ -1051,12 +1070,50 @@ function renderReturnBanner(hostId, options) {
   return target;
 }
 
+// The host name in a URL, or "" when it is not one. Only for the stand-in
+// host sendToKdc() sends over MS-KKDCP; the api judges the URL itself.
+function hostOfUrl(text) {
+  log.debug("Entering hostOfUrl().");
+  try {
+    var host = new URL(text).hostname;
+    log.debug("Leaving hostOfUrl().");
+    return host;
+  } catch (e) {
+    log.debug("Caught in hostOfUrl(): " + ((e && e.message) || e));
+    log.debug("Leaving hostOfUrl().");
+    return "";
+  }
+}
+
+// The KDC proxy URL field is shown only while the MS-KKDCP transport is
+// chosen, so the pages' Configuration panes keep their height otherwise
+// (tests/kerberos_page_density.js measures them with TCP selected). Safe to
+// call more than once: the listener is added once per select.
+function wireTransportChoice() {
+  log.debug("Entering wireTransportChoice().");
+  var select = el(KEYS.TRANSPORT);
+  var row = el("krb_kdc_proxy_url_row");
+  if (!select || !row) {
+    log.debug("Leaving wireTransportChoice(). Not on this page.");
+    return;
+  }
+  function sync() {
+    row.hidden = select.value !== "kkdcp";
+  }
+  sync();
+  if (!select.getAttribute("data-kkdcp-wired")) {
+    select.setAttribute("data-kkdcp-wired", "1");
+    select.addEventListener("change", sync);
+  }
+  log.debug("Leaving wireTransportChoice().");
+}
+
 // The KDC coordinates, shared by the AS and TGS pages. Read from storage so the
 // TGS page does not ask again for what the AS page was already told.
 function loadKdcFields() {
   log.debug("Entering loadKdcFields().");
-  [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT, KEYS.PRINCIPAL,
-      KEYS.ETYPES]
+  [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT,
+      KEYS.KDC_PROXY_URL, KEYS.PRINCIPAL, KEYS.ETYPES]
     .forEach(function (key) {
       try {
         var stored = window.localStorage.getItem(key);
@@ -1066,14 +1123,15 @@ function loadKdcFields() {
         // No storage: the defaults in the markup stand.
       }
     });
+  wireTransportChoice();
   log.debug("Leaving loadKdcFields().");
 }
 
 function saveKdcFields() {
   log.debug("Entering saveKdcFields().");
   try {
-    [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT, KEYS.PRINCIPAL,
-        KEYS.ETYPES]
+    [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT,
+        KEYS.KDC_PROXY_URL, KEYS.PRINCIPAL, KEYS.ETYPES]
       .forEach(function (key) {
         var e = el(key);
         if (e) window.localStorage.setItem(key, e.value);
@@ -1569,6 +1627,7 @@ module.exports = {
   renderTicketPane: renderTicketPane,
   reportEnvironment: reportEnvironment,
   loadKdcFields: loadKdcFields,
+  wireTransportChoice: wireTransportChoice,
   saveKdcFields: saveKdcFields,
   RETURN_TARGETS: RETURN_TARGETS,
   noteReturnTarget: noteReturnTarget,

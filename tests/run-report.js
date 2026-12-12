@@ -2610,6 +2610,17 @@ function buildJobs() {
     env: {},
   });
 
+  // MS-KKDCP, the relay's third transport (#671): the KDC-PROXY-MESSAGE
+  // envelope against hand-worked DER, an exchange with an in-process https
+  // KDC proxy, the shared address guard refusing loopback, the http and size
+  // refusals, the reply checks TCP runs, and twenty concurrent calls each
+  // getting its own reply. Node only, never skipped.
+  jobs.push({
+    name: "Kerberos relay over MS-KKDCP (envelope, outbound policy, reply checks, concurrency)",
+    script: "api_krb5_kkdcp.js",
+    env: {},
+  });
+
   // The Kerberos codec exists TWICE — common/krb5 for the browser and the api,
   // and iya-sts's own for its KDC (separately maintained since iya-sts #1280,
   // loaded here out of its release image's tree). This is the test that keeps

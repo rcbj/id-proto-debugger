@@ -27,6 +27,17 @@ JWT's nested `act` — with `ProxyRestriction` and `OneTimeUse`, and every
 field carries a `data-field` or `data-claim` hook. No new stored key.
 [WS-Trust reference](wstrust/reference.md#token-details-and-its-hooks).
 
+### Kerberos: MS-KKDCP, the KDC proxy, as a transport
+
+The AS, TGS and delegation pages offer a third **Transport**,
+**MS-KKDCP (HTTPS)**: the request goes to a **KDC proxy URL** (shown when
+that transport is chosen) in a `KDC-PROXY-MESSAGE`, with the Realm as its
+target domain, and the reply comes back the same way — how a domain
+controller behind a firewall is reached in practice. `POST /krb5/kdc`
+takes `transport: "kkdcp"` with `kdcProxyUrl` and `realm`; the URL must be
+https, and the call obeys the same address policy, timeouts and size cap
+as every other URL the api fetches. [Kerberos](kerberos.md).
+
 ### LDAP: sessions, client certificates and SASL EXTERNAL
 
 The LDAP page has a **session mode**: *Connect + Bind* opens one connection

@@ -31,6 +31,7 @@ const {
 const ssrfGuard = require('./ssrf_guard.js');
 const connectTimeout = require('./connect_timeout.js');
 const krb5Relay = require('./krb5_relay.js');
+const krb5Kkdcp = require('./krb5_kkdcp.js');
 const tlsProbeModule = require('./tls_probe.js');
 // The listener itself — whether this service binds TLS or plain HTTP, and with
 // what certificate. In common/ because the client makes the same decision and
@@ -811,6 +812,34 @@ function outboundHttpsAgent(rejectUnauthorized) {
   log.debug("Leaving outboundHttpsAgent().");
   return agentFor('https', rejectUnauthorized !== false);
 }
+
+// ---------------------------------------------------------------------------
+// MS-KKDCP (#671): the third transport of POST /krb5/kdc. Unlike TCP and UDP
+// it is an ordinary HTTPS POST, so it is made HERE, on the shared axios
+// instance, with the four limits, both agents and the User-Agent every other
+// call site carries — tests/api_connect_timeout.js reads this file for exactly
+// that. api/krb5_kkdcp.js builds the envelope, runs the pre-flight and checks
+// the reply; it never touches the network itself. validateStatus answers for
+// every status so the module can say what a refusing proxy said.
+// ---------------------------------------------------------------------------
+function kkdcpPost(url, envelope, sslValidate) {
+  log.debug("Entering kkdcpPost().");
+  log.debug("Leaving kkdcpPost().");
+  return axios.post(url, envelope, {
+    responseType: 'arraybuffer',
+    timeout: CALL_TIMEOUT,
+    maxContentLength: MAX_CONTENT_LENGTH,
+    maxRedirects: MAX_REDIRECTS,
+    validateStatus: function () {
+      return true; },
+    httpAgent: outboundHttpAgent(),
+    httpsAgent: outboundHttpsAgent(sslValidate),
+    headers: withUserAgent({
+      'Content-Type': krb5Kkdcp.MEDIA_TYPE,
+      'Accept': krb5Kkdcp.MEDIA_TYPE })
+  });
+}
+const kkdcp = krb5Kkdcp.createKkdcp(appconfig, log, { post: kkdcpPost });
 
 // Ephemeral, in-memory store for SAML exchanges. The ACS endpoint stashes the
 // (potentially large) SAMLResponse here and redirects the browser to the client
@@ -2899,7 +2928,16 @@ app.post('/krb5/kdc', model.route('krb5Kdc'), function (req, res) {
     return res.status(STATUS_400).json({ error: 'message decoded to zero bytes.' });
   }
 
-  krb5.send({ host: host, port: port, transport: transport, message: message })
+  // MS-KKDCP goes to a URL rather than a host and port: the target is
+  // derived from kdcProxyUrl, and host and port are not used (host is still
+  // required by the model, whose refusals predate this transport, and the
+  // page sends the proxy's host name in it). See api/krb5_kkdcp.js.
+  var sent = transport === 'kkdcp' ?
+    kkdcp.send({ url: b.kdcProxyUrl, realm: b.realm, message: message,
+                 sslValidate: verifiesCertificates(b.sslValidate) }) :
+    krb5.send({ host: host, port: port, transport: transport,
+                message: message });
+  sent
     .then(function (result) {
       log.debug('Leaving POST /krb5/kdc. ' + result.request.message + ' -> ' + result.replyMessage);
       return res.status(STATUS_200).json({
@@ -2923,7 +2961,9 @@ app.post('/krb5/kdc', model.route('krb5Kdc'), function (req, res) {
       // because the page shows them differently: one is a mistake to correct, the
       // other is a fact about the KDC.
       var refusedByPolicy = ['EKRB5NOTKERBEROS', 'EKRB5PORTNOTALLOWED', 'EBLOCKEDADDRESS',
-                             'EKRB5NOHOST', 'EKRB5NOPORT'].indexOf(error.code) !== -1;
+                             'EKRB5NOHOST', 'EKRB5NOPORT', 'EKRB5KKDCPURL',
+                             'EKRB5NOREALM', 'EPROTOCOLNOTALLOWED']
+        .indexOf(error.code) !== -1;
       var status = refusedByPolicy ? STATUS_400 : 502;
       log.warn('POST /krb5/kdc failed [' + error.code + ']: ' + error.message);
       log.debug('Leaving POST /krb5/kdc. status=' + status);
