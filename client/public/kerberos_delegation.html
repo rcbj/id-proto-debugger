@@ -127,10 +127,18 @@ this service as anybody&rdquo;.</p>
        its S4U_DELEGATION_INFO on screen. FOLDED by default: the S4U2Self
        button below is measured against the first screen
        (tests/kerberos_page_density.js), and opened unfolded it costs about a
-       hundred pixels of a budget with about 130 to spare. The page opens it
-       itself once a keytab is loaded. -->
+       hundred pixels. It is ALSO the fold that says whose TGT this should be:
+       a fold of its own beside that one cost one more summary line, and the
+       first CI run measured the button at 650px against a 640px budget. One
+       question, one fold. The page opens it itself once a keytab is loaded. -->
   <details class="krb-more" id="krb_keytab_details">
-  <summary>Act as a service from its keytab (<code>kinit -k</code>) &mdash; each hop of a delegation chain</summary>
+  <summary>Whose TGT this should be &mdash; a user's, or a service's from its keytab (<code>kinit -k</code>)</summary>
+    <p class="krb-note"><strong>Whose TGT this should be depends on which half you are doing.</strong>
+    S4U2Self and S4U2Proxy are requests a <em>service</em> makes, so for those the ticket wanted here is the
+    service account's own &mdash; load its keytab below and act as it, or authenticate on the AS page as
+    <code>HTTP/frontend.example.com</code> rather than as a user. In a chain, each hop is a different
+    service acting from its own keytab. Forwarding and renewal are things a <em>user</em>'s client does
+    with its own.</p>
   <div class="krb-grid krb-grid-tight" id="krb_keytab_block">
     <div class="krb-keys">
       <div class="tooltip"><label for="krb_service_keytab">Service keytabs</label><span class="tooltiptext">The keytab of each service in the chain (several may be chosen at once). Held in this page's memory only and never stored. Each one lets this page get that service's own TGT from its key, as kinit -k does, and open every ticket sealed for that service — its PAC included.</span></div>
@@ -156,13 +164,6 @@ this service as anybody&rdquo;.</p>
   </details>
   </details>
   <div id="krb_held_pane"></div>
-  <details class="krb-more">
-    <summary>Whose TGT this should be depends on which half you are doing</summary>
-    <p class="krb-note"><strong>Whose TGT this should be depends on which half you are doing.</strong>
-    S4U2Self and S4U2Proxy are requests a <em>service</em> makes, so for those the ticket wanted here is the
-    service account's own &mdash; authenticate on the AS page as <code>HTTP/frontend.example.com</code>
-    rather than as a user. Forwarding and renewal are things a <em>user</em>'s client does with its own.</p>
-  </details>
 </fieldset>
 </div>
 
