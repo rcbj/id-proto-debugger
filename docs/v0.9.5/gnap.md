@@ -171,6 +171,8 @@ recognisable, and revoke what you no longer need.
 | `tests/gnap_protocol.js` | iya-sts, Chrome | for each of httpsig, jwsd, jws and mtls: the SSF scope declared, the interaction approved in a browser, the finish hash, continuation past `too_fast`, the token used at `/ssf/stream` and refused without its proof, token rotation, client key rotation (not mtls), token and grant revocation |
 | `tests/api_gnap.js` | the api, iya-sts | `GET /gnap/limits`; fifteen refusals as 400s; the address policy; httpsig and jws grants through the relay and an altered body refused; the mtls proof made by the api, refused with no certificate and with a stranger's |
 | `tests/gnap_page.js` | the client, the api, iya-sts, Chrome | every button of gnap.html through a grant's life, mtls on both paths, and the save box removing both keys |
+| `tests/oauth2_delegation_view_engine.js` | nothing | the delegation templates (user assertion, RFC 9767 derivation, introspection naming `resource_server.key`) in iya-sts's shapes, and the claims view's hooks |
+| `tests/oauth2_delegation_pages.js` | the client, Chrome | named keys switched, the three templates keeping the typed rights, Use issued token, and the claims view's `act`, `grant_id` and `cnf` hooks |
 
 The three live jobs that need a grant FAIL in product mode and say
 why: a key made by a test cannot be granted anything there. The two

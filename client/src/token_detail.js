@@ -24,6 +24,9 @@ var provider = require("./crypto_provider");
 var sha3 = require("@noble/hashes/sha3");
 var jose = require("./jose_jwe");
 var rfc9068 = require("./rfc9068");
+// The payload table, with a stable hook on every claim and the actor chain
+// drawn as a tree (#672).
+var claimView = require("./claim_view");
 // DOMParser is the browser-native global here (token_detail runs only in the
 // browser). Do not bundle an xmldom implementation: besides being redundant,
 // strict parsers throw on the non-XML body returned when /claimdescription is
@@ -1053,6 +1056,19 @@ var RETURN_LABELS = {
   'gnap.html': 'Return to GNAP'
 };
 
+// The description column of the payload table: the IANA or vendor sentence
+// for a claim, and its reference when there is one.
+function describeClaim(name) {
+  log.debug("Entering describeClaim(). name=" + name);
+  var text = claimDescriptionDictionary[name];
+  if (!text) {
+    log.debug("Leaving describeClaim(). None.");
+    return null;
+  }
+  log.debug("Leaving describeClaim().");
+  return { text: text, url: claimUrlDictionary[name] || null };
+}
+
 function setReturnLinks() {
   log.debug("Entering setReturnLinks().");
   var from = getParameterByName('from');
@@ -1194,42 +1210,15 @@ window.onload = function() {
       });
       keyPairJWTHeader += '</table>';
       $('#key_pair_jwt_header').html(keyPairJWTHeader);
-      var TIMESTAMP_CLAIMS = ['iat', 'exp', 'nbf', 'auth_time', 'updated_at'];
-      keyPairJWTPayload = '<table border="1">'
-                       +   '<tr>'
-                       +     '<td><b>Claim</b></td><td><b>Value</b></td><td ' +
-                           'class="description-col"><b>Description</b> ' +
-                           '<sup><a href="#claim-sources" title="View claim ' +
-                           'description sources">†</a></sup></td>'
-                       +   '</tr>'
-      Object.keys(decodedJWT.payload).forEach(key => {
-        var desc = claimDescriptionDictionary[key];
-        var descCell = '';
-        if (desc) {
-          var url = claimUrlDictionary[key];
-          descCell = '<td class="description-col">' + escapeHtmlText(desc)
-                   + (url ? ' <a href="' + escapeHtmlText(url) + '" target="_blank" rel="noopener noreferrer">[ref]</a>' : '')
-                   + '</td>';
-        }
-        var valueCell;
-        if (typeof decodedJWT.payload[key] === "object") {
-          valueCell = '<td>' + escapeHtmlText(JSON.stringify(decodedJWT.payload[key])) +
-              '</td>';
-        } else if (TIMESTAMP_CLAIMS.indexOf(key) !== -1 &&
-                   typeof decodedJWT.payload[key] === 'number') {
-          var humanDate =
-              new Date(decodedJWT.payload[key] * 1000).toLocaleString(undefined,
-              { timeZoneName: 'short' });
-          valueCell = '<td><span class="ts-tooltip">' + escapeHtmlText(decodedJWT.payload[key])
-                    + '<span class="ts-tooltip-text">' + escapeHtmlText(humanDate) + '</span>'
-                    + '</span></td>';
-        } else {
-          valueCell = '<td>' + escapeHtmlText(decodedJWT.payload[key]) + '</td>';
-        }
-        keyPairJWTPayload += '<tr><td>' + escapeHtmlText(key) + '</td>' + valueCell + descCell +
-            '</tr>';
+      // One row per claim, each with a stable hook (data-claim="aud",
+      // data-claim="act.act", data-claim="cnf.jkt"), and a nested `act`
+      // drawn as the chain it is. claim_view.js draws it, and the Token
+      // Exchange pane and the GNAP page draw their tokens with the same
+      // module (#672).
+      keyPairJWTPayload = claimView.renderClaimsTable(decodedJWT.payload, {
+        id: "key_pair_jwt_payload_table",
+        describe: describeClaim
       });
-      keyPairJWTPayload += '</table>';
       $('#key_pair_jwt_payload').html(keyPairJWTPayload);
     });
   })

@@ -17,6 +17,14 @@ var engine = require("./gnap_client");
 var panes = require("./panes");
 // The HTTP tab of each pane that makes a call (OAuth2's drawing).
 var httpView = require("./http_view");
+// The named keys are stored through the secret-storage engine (#672): the
+// storage model declares them a session key, so sessionSet() keeps them for
+// this tab only and never in localStorage.
+var secretStorage = require("./secret_storage");
+// The access token's claims, one hook per claim (#672). claim_view.js escapes
+// every value; DOMPurify is the second line before the markup is inserted.
+var claimView = require("./claim_view");
+var DOMPurify = require("dompurify");
 
 var appconfig = {};
 try {
@@ -37,8 +45,19 @@ var KEY_STORAGE = "gnap_private_jwk";
 // save box as the JWK: cleared, it is removed at once and on load.
 var MTLS_KEY_STORAGE = "gnap_mtls_key";
 var STATE_STORAGE = "gnap_state";
+// The named keys (#672): one private JWK per tier of a chain, so the page
+// can sign hop by hop as each tier. Several private keys (a symmetric HS256
+// one among them) in one place, so they are not kept like gnap_private_jwk:
+// they go through secret_storage.js into sessionStorage, last as long as the
+// tab, and only while the save box is ticked. Cleared, they are removed at
+// once and on load, and the names then last only as long as the page.
+var NAMED_KEYS_STORAGE = "gnap_named_keys";
 
 var privateJwk = null;
+// name -> private JWK, and the name of the key in use ("" for a key that
+// was generated or pasted and not named).
+var namedKeys = {};
+var currentKeyName = "";
 
 function status(text, warn) {
   log.debug("Entering status().");
@@ -86,12 +105,17 @@ function record() {
   return engine.recordFromPrivateJwk(privateJwk, "");
 }
 
-function showKey(one) {
+function showKey(one, name) {
   log.debug("Entering showKey().");
   privateJwk = one.privateJwk;
   setVal("gnap_public", JSON.stringify(one.publicJwk, null, 2));
   setVal("gnap_private", JSON.stringify(one.privateJwk, null, 2));
-  log.debug("Leaving showKey().");
+  currentKeyName = name || "";
+  var label = document.getElementById("gnap_key_current");
+  if (label) {
+    label.textContent = currentKeyName ? currentKeyName : "an unnamed key";
+  }
+  log.debug("Leaving showKey(). name=" + currentKeyName);
 }
 
 function persist() {
@@ -102,6 +126,8 @@ function persist() {
   } else {
     localStorage.removeItem(KEY_STORAGE);
   }
+  secretStorage.sessionSet(window.sessionStorage, NAMED_KEYS_STORAGE,
+    save && Object.keys(namedKeys).length ? JSON.stringify(namedKeys) : "");
   if (save && val("gnap_mtls_key").trim()) {
     localStorage.setItem(MTLS_KEY_STORAGE, val("gnap_mtls_key"));
   } else {
@@ -125,7 +151,9 @@ function persist() {
     continueToken: val("gnap_continue_token"),
     manageUri: val("gnap_manage_uri"),
     manageToken: val("gnap_manage_token"),
-    accessToken: val("gnap_token")
+    accessToken: val("gnap_token"),
+    existingToken: val("gnap_existing_token"),
+    keyName: currentKeyName
   };
   localStorage.setItem(STATE_STORAGE, JSON.stringify(state));
   log.debug("Leaving persist().");
@@ -177,15 +205,27 @@ function loadState() {
   setVal("gnap_manage_uri", state.manageUri || "");
   setVal("gnap_manage_token", state.manageToken || "");
   setVal("gnap_token", state.accessToken || "");
+  setVal("gnap_existing_token", state.existingToken || "");
   var box = document.getElementById("gnap_save_keypair");
   box.checked = state.saveKey !== false;
   var insecure = document.getElementById("gnap_insecure");
   insecure.checked = state.insecure === true;
   if (box.checked) {
+    var storedNames = secretStorage.sessionGet(window.sessionStorage,
+      NAMED_KEYS_STORAGE);
+    if (storedNames) {
+      try {
+        namedKeys = JSON.parse(storedNames) || {};
+      } catch (e) {
+        log.debug("Caught in loadState() named keys: " + e.message);
+        namedKeys = {};
+      }
+    }
     var stored = localStorage.getItem(KEY_STORAGE);
     if (stored) {
       try {
-        showKey(engine.recordFromPrivateJwk(JSON.parse(stored), ""));
+        showKey(engine.recordFromPrivateJwk(JSON.parse(stored), ""),
+          namedKeys[state.keyName] ? state.keyName : "");
       } catch (e) {
         log.debug("Caught in loadState() key: " + e.message);
       }
@@ -194,7 +234,9 @@ function loadState() {
   } else {
     localStorage.removeItem(KEY_STORAGE);
     localStorage.removeItem(MTLS_KEY_STORAGE);
+    secretStorage.sessionSet(window.sessionStorage, NAMED_KEYS_STORAGE, "");
   }
+  renderNamedKeys();
   log.debug("Leaving loadState().");
 }
 
@@ -552,10 +594,17 @@ function applyResponse(body) {
   if (typeof interact.finish === "string") {
     setVal("gnap_as_nonce", interact.finish);
   }
-  var token = body.access_token || {};
-  if (token.value) {
-    setVal("gnap_token", token.value);
+  var token = Array.isArray(body.access_token) ?
+      (body.access_token[0] || {}) : (body.access_token || {});
+  var issued = engine.issuedTokenValue(body);
+  if (issued) {
+    setVal("gnap_token", issued);
   }
+  var summary = engine.responseSummary(body);
+  if (summary.access_token || summary.subject || summary.instance_id) {
+    setVal("gnap_token_object", JSON.stringify(summary, null, 2));
+  }
+  renderTokenClaims();
   var manage = token.manage || {};
   if (manage.uri) {
     setVal("gnap_manage_uri", manage.uri);
@@ -690,7 +739,13 @@ async function rotateKey() {
     showExchange(prepared, answer);
     var code = answer.error || engine.errorOf(answer.body);
     if (!code && answer.status >= 200 && answer.status < 300) {
-      showKey(next);
+      // A named key that is rotated keeps its name, with the new key under
+      // it: the name is the tier, and the tier now signs with this one.
+      var rotatedName = currentKeyName;
+      if (rotatedName && namedKeys[rotatedName]) {
+        namedKeys[rotatedName] = JSON.parse(JSON.stringify(next.privateJwk));
+      }
+      showKey(next, rotatedName && namedKeys[rotatedName] ? rotatedName : "");
       persist();
       status("Rotated the client key. This page now signs with the " +
         "new one.");
@@ -764,6 +819,8 @@ async function revokeToken() {
       setVal("gnap_token", "");
       setVal("gnap_manage_uri", "");
       setVal("gnap_manage_token", "");
+      setVal("gnap_token_object", "");
+      renderTokenClaims();
       persist();
       status("Revoked the access token. HTTP " + answer.status + ".");
     } else {
@@ -844,12 +901,23 @@ function fillIntrospect() {
   }
   setVal("gnap_call_method", "POST");
   setVal("gnap_call_url", origin + "/gnap/introspect");
-  setVal("gnap_call_body", JSON.stringify({
-    access_token: val("gnap_token").trim()
-  }));
+  // RFC 9767 section 3.1: the resource server names its own key, and the
+  // call is signed with it. That is the key in use NOW, so switch to the
+  // resource server's key before pressing this (#672).
+  var one = null;
+  try {
+    one = record();
+  } catch (e) {
+    log.debug("Caught in fillIntrospect() key: " + e.message);
+    one = null;
+  }
+  setVal("gnap_call_body", JSON.stringify(engine.introspectionRequest(
+    val("gnap_token").trim(), one, val("gnap_proof"))));
   setVal("gnap_call_token", "");
-  status("Introspection uses the resource server's key, not the " +
-    "client key that received the token. Paste that key before Send.");
+  status("Introspection is signed by the resource server, with its own " +
+    "key named as resource_server.key. " + (currentKeyName ?
+      "It names " + currentKeyName + "'s key, the one in use." :
+      "Switch to the resource server's key first, and fill again."));
   log.debug("Leaving fillIntrospect().");
   return false;
 }
@@ -914,6 +982,237 @@ function readFinishQuery() {
   log.debug("Leaving readFinishQuery().");
 }
 
+// ---------------------------------------------------------------------------
+// NAMED KEYS (#672). A chain is several client instances, each with its own
+// key; the page signs as one at a time.
+// ---------------------------------------------------------------------------
+function renderNamedKeys() {
+  log.debug("Entering renderNamedKeys().");
+  var select = document.getElementById("gnap_key_select");
+  if (!select) {
+    log.debug("Leaving renderNamedKeys(). No menu.");
+    return;
+  }
+  while (select.firstChild) {
+    select.removeChild(select.firstChild);
+  }
+  var names = Object.keys(namedKeys).sort();
+  if (!names.length) {
+    var none = document.createElement("option");
+    none.value = "";
+    none.textContent = "(no named keys)";
+    select.appendChild(none);
+  }
+  names.forEach(function (name) {
+    var option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  });
+  if (currentKeyName && namedKeys[currentKeyName]) {
+    select.value = currentKeyName;
+  }
+  log.debug("Leaving renderNamedKeys(). " + names.length);
+}
+
+function saveNamedKey() {
+  log.debug("Entering saveNamedKey().");
+  var name = val("gnap_key_name").trim();
+  if (!name) {
+    status("Type a name for the key first, such as the tier it belongs " +
+      "to.", true);
+    log.debug("Leaving saveNamedKey(). No name.");
+    return false;
+  }
+  if (!privateJwk) {
+    status("Generate or paste a key first, then name it.", true);
+    log.debug("Leaving saveNamedKey(). No key.");
+    return false;
+  }
+  namedKeys[name] = JSON.parse(JSON.stringify(privateJwk));
+  currentKeyName = name;
+  showKey(engine.recordFromPrivateJwk(privateJwk, ""), name);
+  renderNamedKeys();
+  persist();
+  status("The key in use is saved as " + name + "." +
+    (checked("gnap_save_keypair") ? "" : " Saving is off, so the name " +
+     "lasts only while this page is open."));
+  log.debug("Leaving saveNamedKey().");
+  return false;
+}
+
+function useNamedKey() {
+  log.debug("Entering useNamedKey().");
+  var name = val("gnap_key_select");
+  if (!name || !namedKeys[name]) {
+    status("Choose a named key first.", true);
+    log.debug("Leaving useNamedKey(). None chosen.");
+    return false;
+  }
+  try {
+    showKey(engine.recordFromPrivateJwk(namedKeys[name], ""), name);
+  } catch (e) {
+    log.debug("Caught in useNamedKey(): " + e.message);
+    status("The key " + name + " could not be read: " + e.message, true);
+    log.debug("Leaving useNamedKey(). Unreadable.");
+    return false;
+  }
+  if (namedKeys[name].alg) {
+    setVal("gnap_alg", namedKeys[name].alg);
+  }
+  setVal("gnap_key_name", name);
+  persist();
+  status("Signing as " + name + " from now on.");
+  log.debug("Leaving useNamedKey(). " + name);
+  return false;
+}
+
+function deleteNamedKey() {
+  log.debug("Entering deleteNamedKey().");
+  var name = val("gnap_key_select");
+  if (!name || !namedKeys[name]) {
+    status("Choose a named key to delete.", true);
+    log.debug("Leaving deleteNamedKey(). None chosen.");
+    return false;
+  }
+  delete namedKeys[name];
+  if (currentKeyName === name) {
+    currentKeyName = "";
+    showKey(engine.recordFromPrivateJwk(privateJwk, ""), "");
+  }
+  renderNamedKeys();
+  persist();
+  status("Forgot the named key " + name + ". The key in use is unchanged.");
+  log.debug("Leaving deleteNamedKey().");
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// DELEGATION TEMPLATES (#672). The request bodies are gnap_client.js's.
+// ---------------------------------------------------------------------------
+
+// The access array the request box already holds, if it parses.
+function currentAccess() {
+  log.debug("Entering currentAccess().");
+  var parsed = parseJson(val("gnap_request").trim());
+  log.debug("Leaving currentAccess().");
+  return engine.accessOf(parsed);
+}
+
+// The ID Token the OAuth2 / OIDC workflow obtained last: the refresh call's
+// when one was made after the sign-in, the token endpoint's otherwise.
+function latestIdToken() {
+  log.debug("Entering latestIdToken().");
+  var refreshed = localStorage.getItem("refresh_token_used") === "true" ?
+      localStorage.getItem("refresh_id_token") : null;
+  log.debug("Leaving latestIdToken().");
+  return refreshed || localStorage.getItem("token_id_token") || "";
+}
+
+function writeTemplate(body, clientNonce) {
+  log.debug("Entering writeTemplate().");
+  setVal("gnap_request", JSON.stringify(body, null, 2));
+  setVal("gnap_client_nonce", clientNonce || "");
+  persist();
+  log.debug("Leaving writeTemplate().");
+}
+
+function fillAccessGrant() {
+  log.debug("Entering fillAccessGrant().");
+  var nonce = newNonce();
+  writeTemplate(engine.accessGrantRequest(window.location.origin +
+    "/gnap.html", nonce, currentAccess()), nonce);
+  status("The first hop: access rights for the next tier, approved by " +
+    "the person through the interaction. Edit access to name the next " +
+    "tier's rights, then send it signed with the first tier's key.");
+  log.debug("Leaving fillAccessGrant().");
+  return false;
+}
+
+function fillAssertion() {
+  log.debug("Entering fillAssertion().");
+  var pasted = val("gnap_id_token").trim();
+  var idToken = pasted || latestIdToken();
+  try {
+    writeTemplate(engine.assertionRequest(idToken, currentAccess()), "");
+  } catch (e) {
+    log.debug("Caught in fillAssertion(): " + e.message);
+    status(e.message, true);
+    log.debug("Leaving fillAssertion(). No ID Token.");
+    return false;
+  }
+  status("Impersonation: the person's ID Token " + (pasted ?
+    "(pasted)" : "(the latest the OAuth2 / OIDC workflow holds)") +
+    " as user.assertions, and no interaction. The server must let this " +
+    "client skip interaction, and the ID Token's aud must name it.");
+  log.debug("Leaving fillAssertion().");
+  return false;
+}
+
+function fillDerivation() {
+  log.debug("Entering fillDerivation().");
+  var handed = val("gnap_existing_token").trim() || val("gnap_token").trim();
+  try {
+    writeTemplate(engine.derivationRequest(handed, currentAccess()), "");
+  } catch (e) {
+    log.debug("Caught in fillDerivation(): " + e.message);
+    status(e.message, true);
+    log.debug("Leaving fillDerivation(). No token.");
+    return false;
+  }
+  status("RFC 9767 derivation: the token handed to this tier as " +
+    "existing_access_token, no interaction. Edit access to the next " +
+    "tier's rights (a subset of the original's), and send it signed " +
+    "with THIS tier's key" + (currentKeyName ? " (" + currentKeyName +
+    ")." : "."));
+  log.debug("Leaving fillDerivation().");
+  return false;
+}
+
+// "Use issued token": the token the last grant issued is handed to the next
+// tier — the derivation template's existing_access_token and the signed
+// call's token.
+function useIssuedToken() {
+  log.debug("Entering useIssuedToken().");
+  var token = val("gnap_token").trim();
+  if (!token) {
+    status("No access token has been issued yet.", true);
+    log.debug("Leaving useIssuedToken(). None.");
+    return false;
+  }
+  setVal("gnap_existing_token", token);
+  setVal("gnap_call_token", token);
+  persist();
+  status("The issued token is handed to the next tier. Switch to that " +
+    "tier's key and press Delegation: derive a downstream token.");
+  log.debug("Leaving useIssuedToken().");
+  return false;
+}
+
+// The access token's claims, through claim_view.js: one row per claim with
+// `#gnap_token_claims [data-claim="..."]` on each.
+function renderTokenClaims() {
+  log.debug("Entering renderTokenClaims().");
+  var host = document.getElementById("gnap_token_claims");
+  if (!host) {
+    log.debug("Leaving renderTokenClaims(). No host.");
+    return;
+  }
+  var token = val("gnap_token").trim();
+  if (!token) {
+    host.textContent = "";
+    log.debug("Leaving renderTokenClaims(). No token.");
+    return;
+  }
+  host.innerHTML = DOMPurify.sanitize(claimView.renderClaimsTable(
+    claimView.decodePayload(token), {
+      id: "gnap_token_claims_table",
+      empty: "This access token is not a JWT (an opaque, macaroon, " +
+        "biscuit or encrypted token), so it has no claims to show here. " +
+        "Introspect it to read what it stands for." }));
+  log.debug("Leaving renderTokenClaims().");
+}
+
 async function init() {
   log.debug("Entering init().");
   if (!val("gnap_api")) {
@@ -924,6 +1223,11 @@ async function init() {
     setVal("gnap_api", API_URL);
   }
   readFinishQuery();
+  renderTokenClaims();
+  var tokenBox = document.getElementById("gnap_token");
+  if (tokenBox) {
+    tokenBox.addEventListener("input", renderTokenClaims);
+  }
   var returned = val("gnap_hash") && val("gnap_client_nonce") &&
     val("gnap_as_nonce");
   if (returned) {
@@ -970,5 +1274,13 @@ module.exports = {
   rotateKey: rotateKey,
   sendCall: sendCall,
   fillIntrospect: fillIntrospect,
-  checkFinish: checkFinish
+  checkFinish: checkFinish,
+  saveNamedKey: saveNamedKey,
+  useNamedKey: useNamedKey,
+  deleteNamedKey: deleteNamedKey,
+  fillAccessGrant: fillAccessGrant,
+  fillAssertion: fillAssertion,
+  fillDerivation: fillDerivation,
+  useIssuedToken: useIssuedToken,
+  renderTokenClaims: renderTokenClaims
 };

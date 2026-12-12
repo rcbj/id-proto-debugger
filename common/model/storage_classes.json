@@ -13,6 +13,7 @@
   ],
   "sessionKeys": [
     "dcr_initial_access_token",
+    "gnap_named_keys",
     "introspection_bearer_token",
     "registration_access_token"
   ],

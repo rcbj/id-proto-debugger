@@ -143,7 +143,7 @@ function sessionKeysOnly() {
       "an empty value was stored rather than removed");
   assert.strictEqual(secretStorage.sessionGet(memoryStore(
       { client_secret: "x" }), "client_secret"), "");
-  log.info("OK — sessionStorage takes the three bearer keys and nothing " +
+  log.info("OK — sessionStorage takes the declared bearer keys and nothing " +
       "else.");
   log.debug("Leaving sessionKeysOnly().");
 }

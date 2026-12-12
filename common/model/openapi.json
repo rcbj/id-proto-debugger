@@ -12801,6 +12801,18 @@
             ],
             "x-passthrough": true
           },
+          "exchange_semantics": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "iya-sts's extension, not RFC 8693's: delegation or impersonation.\nSent as typed when present (#672).",
+            "x-passthrough": true
+          },
           "client_id": {
             "anyOf": [
               {
