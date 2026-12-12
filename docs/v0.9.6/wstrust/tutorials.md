@@ -261,11 +261,13 @@ that caller, and of the two audiences, is in
 control on this page.
 
 1. Issue a fresh bearer token, as in the
-   [first walk](#issue-a-bearer-token). Copy the assertion.
-2. Set **AppliesTo** to the next audience. Tick **OnBehalfOf
-   (delegation)** and paste the assertion into **OnBehalfOf token**.
-   **Credential** is **UsernameToken** for the same account. Signing
-   stays off.
+   [first walk](#issue-a-bearer-token).
+2. On the response page press **Use as next OnBehalfOf**. The request
+   page opens with **OnBehalfOf (delegation)** ticked and the assertion,
+   exactly as the STS sent it, in **OnBehalfOf token** (copying it by
+   hand from **Issued Token** does the same). Set **AppliesTo** to the
+   next audience. **Credential** is **UsernameToken** for the same
+   account. Signing stays off.
 
    ![OnBehalfOf request](images/wst-onbehalfof-01-request.png)
 
@@ -274,9 +276,10 @@ control on this page.
 
    ![Token from OnBehalfOf](images/wst-onbehalfof-02-token.png)
 
-4. Copy that assertion. Set **AppliesTo** to a third audience. Clear
-   **OnBehalfOf** and tick **ActAs (WS-Trust 1.4)**. Paste the
-   assertion into **ActAs token**. Authenticate as the same account.
+4. Press **Use as next ActAs**. The request page opens with
+   **OnBehalfOf** cleared, **ActAs (WS-Trust 1.4)** ticked, the version
+   set to 1.4 and the assertion in **ActAs token**. Set **AppliesTo** to
+   a third audience. Authenticate as the same account.
 
    ![ActAs request](images/wst-actas-01-request.png)
 
@@ -287,3 +290,15 @@ control on this page.
    there, so the relying party sees the subject.
 
    ![Token from ActAs](images/wst-actas-02-token.png)
+
+6. Open **Token Details**. Under **Delegation** each party that acted is
+   a row, **oldest first** (`delegate-0` is the first to act), with its
+   `NameID`, `Format` and `DelegationInstant`. A SAML 1.1 token shows the
+   same chain read from iya-sts's `delegates` attribute, and a JWT shows
+   RFC 8693's nested `act`, the current actor outermost. Every field has
+   a stable hook (`data-field="issuer"`, `data-field="delegate-0"`,
+   `data-claim="act.act"`, …), listed in
+   [Token details and its hooks](reference.md#token-details-and-its-hooks).
+
+Repeat step 4 for each further hop: each press carries the newest token
+on, and each ActAs adds the asking party to the end of the chain.
