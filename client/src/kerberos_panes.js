@@ -134,11 +134,39 @@ function status(id, text, cls) {
 // ---------------------------------------------------------------------------
 // Rendering.
 // ---------------------------------------------------------------------------
+// THE STABLE HOOKS (#670). A row the describer named carries `data-field`
+// on the row and on its value, and a flags row also renders one chip per flag
+// with `data-field="flag-<name>"` — so a test, or the recorder of a demo
+// video, can point at the cname or at `forwardable` without reading the
+// label, which is prose. A section carries `data-section` (renderSection()
+// below). The names are the describer's and are listed in
+// docs/v0.9.6/kerberos.md. No Entering/Leaving pair here or in renderTable()
+// and renderSection(): a PAC-bearing TGS-REP is several hundred rows, and the
+// pair per row would be the whole log.
 function renderRow(table, r) {
   var tr = make("tr");
+  if (r.field) {
+    tr.setAttribute("data-field-row", r.field);
+  }
   tr.appendChild(make("td", "krb-name", r.name));
   var cell = make("td", "krb-value");
-  cell.appendChild(make("span", "krb-mono", r.value));
+  var value = make("span", "krb-mono", r.value);
+  if (r.field) {
+    value.setAttribute("data-field", r.field);
+  }
+  cell.appendChild(value);
+  if (r.flagList && r.flagList.length) {
+    var chips = make("div", "krb-flags");
+    r.flagList.forEach(function (name) {
+      var marked = name === "forwardable" || name === "ok-as-delegate" ||
+          name === "forwarded";
+      var chip = make("span", "krb-flag" + (marked ? " krb-flag-key" : ""),
+          name);
+      chip.setAttribute("data-field", "flag-" + name);
+      chips.appendChild(chip);
+    });
+    cell.appendChild(chips);
+  }
   if (r.note) cell.appendChild(make("div", "krb-note", r.note));
   tr.appendChild(cell);
   table.appendChild(tr);
@@ -153,6 +181,9 @@ function renderTable(host, rows) {
 
 function renderSection(host, section, depth) {
   var pane = make("div", "krb-section krb-depth-" + Math.min(depth || 0, 3));
+  if (section.hook) {
+    pane.setAttribute("data-section", section.hook);
+  }
   pane.appendChild(make("h4", "krb-section-title", section.title));
   if (section.note) pane.appendChild(make("p", "krb-section-note",
       section.note));
@@ -772,13 +803,14 @@ function enforceStoragePreference() {
 
 // A ticket, as a row list. Shared so the three pages describe one the same way.
 function ticketRows(entry) {
-  log.debug("Leaving ticketRows().");
   log.debug("Entering ticketRows().");
+  log.debug("Leaving ticketRows().");
   return [
-    { name: "client", value: entry.client, note: null },
+    { name: "client", value: entry.client, note: null, field: "cname" },
     {
       name: "service",
       value: entry.service,
+      field: "sname",
       note: entry.isTgt
         ? "a TGT is a ticket for krbtgt; the TGS exchange spends it on a " +
             "service ticket"
@@ -787,6 +819,8 @@ function ticketRows(entry) {
     {
       name: "flags",
       value: (entry.flags || []).join(", ") || "(none)",
+      field: "flags",
+      flagList: (entry.flags || []).slice(),
       note: (entry.flags || []).indexOf("ok-as-delegate") !== -1
         ? "ok-as-delegate: the KDC is telling the client this service may be " +
             "trusted with " +
@@ -836,6 +870,7 @@ function renderTicketPane(hostId, entry, title, emptyText) {
     return;
   }
   var pane = make("div", "krb-section");
+  pane.setAttribute("data-section", "held-ticket");
   pane.appendChild(make("h4", "krb-section-title", title));
   renderTable(pane, ticketRows(entry));
   host.appendChild(pane);

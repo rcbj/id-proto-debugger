@@ -118,6 +118,43 @@ this service as anybody&rdquo;.</p>
 <div class="dbg-pane" id="pane_ticket_granting_ticket_you_h">
   <legend class="dbg-legend" id="ticket_granting_ticket_you_h_expand_button">The ticket-granting ticket you hold</legend>
   <fieldset name="ticket_granting_ticket_you_h_fieldset" id="ticket_granting_ticket_you_h_fieldset" style="display: block;">
+  <!-- ACTING AS A SERVICE (#670). Every hop of a constrained-delegation chain
+       is made by a DIFFERENT service with its OWN ticket-granting ticket, and a
+       service has a keytab rather than a password — so this is `kinit -k` for
+       each of them. The keytabs are held in MEMORY ONLY, like the decoder's:
+       a long-term key is the credential the realm rests on. They also open
+       every ticket sealed for those services, which is what puts the PAC and
+       its S4U_DELEGATION_INFO on screen. FOLDED by default: the S4U2Self
+       button below is measured against the first screen
+       (tests/kerberos_page_density.js), and opened unfolded it costs about a
+       hundred pixels of a budget with about 130 to spare. The page opens it
+       itself once a keytab is loaded. -->
+  <details class="krb-more" id="krb_keytab_details">
+  <summary>Act as a service from its keytab (<code>kinit -k</code>) &mdash; each hop of a delegation chain</summary>
+  <div class="krb-grid krb-grid-tight" id="krb_keytab_block">
+    <div class="krb-keys">
+      <div class="tooltip"><label for="krb_service_keytab">Service keytabs</label><span class="tooltiptext">The keytab of each service in the chain (several may be chosen at once). Held in this page's memory only and never stored. Each one lets this page get that service's own TGT from its key, as kinit -k does, and open every ticket sealed for that service — its PAC included.</span></div>
+      <input type="file" id="krb_service_keytab" class="krb-field" multiple="multiple">
+    </div>
+    <div class="krb-keys">
+      <div class="tooltip"><label for="krb_acting_service">Act as</label><span class="tooltiptext">The service whose TGT the S4U2Self and S4U2Proxy requests below are made with. Choosing one and pressing the button reuses that service's unexpired TGT from the ticket cache, or gets a new one from its keytab.</span></div>
+      <select id="krb_acting_service" class="krb-field"></select>
+    </div>
+    <div class="krb-keys">
+      <div class="krb-buttons">
+        <input type="button" id="krb_act_as_button" class="btn2" value="Act as this service" disabled="disabled">
+        <input type="button" id="krb_keytab_tgt_button" class="btn2" value="New TGT from its keytab (kinit -k)" disabled="disabled">
+      </div>
+    </div>
+  </div>
+  <div id="krb_keytab_status" class="krb-status"></div>
+  <div id="krb_services_pane"></div>
+  <details class="krb-more" id="krb_keytab_exchange">
+    <summary>The AS exchange behind the last <code>kinit -k</code></summary>
+    <div id="krb_keytab_request_pane" class="krb-output"></div>
+    <div id="krb_keytab_reply_pane" class="krb-output"></div>
+  </details>
+  </details>
   <div id="krb_held_pane"></div>
   <details class="krb-more">
     <summary>Whose TGT this should be depends on which half you are doing</summary>
@@ -221,6 +258,18 @@ this service as anybody&rdquo;.</p>
 <div class="dbg-pane" id="pane_evidence_ticket">
   <legend class="dbg-legend" id="evidence_ticket_expand_button">The evidence ticket</legend>
   <fieldset name="evidence_ticket_fieldset" id="evidence_ticket_fieldset" style="display: block;">
+  <!-- ANY ticket can be the evidence, not only S4U2Self's (#670). The next hop
+       of a chain presents the ticket it RECEIVED — the user's own ticket to the
+       first service, or the previous hop's S4U2Proxy result — so every
+       non-TGT ticket in the cache is offered here. -->
+  <div class="krb-keys">
+    <div class="tooltip"><label for="krb_evidence_select">Evidence for the next S4U2Proxy</label><span class="tooltiptext">The ticket the acting service received for the user: their own ticket to it (from the TGS page), an S4U2Self ticket, or a ticket another service obtained for it by S4U2Proxy. It must be a ticket TO the acting service — the KDC reads the user's identity out of it and refuses one addressed to anybody else.</span></div>
+    <select id="krb_evidence_select" class="krb-field"></select>
+    <div class="krb-buttons">
+      <input type="button" id="krb_use_evidence_button" class="btn2" value="Use this ticket as evidence">
+    </div>
+    <div id="krb_evidence_status" class="krb-status"></div>
+  </div>
   <div id="krb_evidence_pane"></div>
   <details class="krb-more">
     <summary>Watch whether it came back forwardable</summary>
@@ -240,7 +289,8 @@ this service as anybody&rdquo;.</p>
   <div class="krb-keys">
     <div class="tooltip"><label for="krb_deleg_target">Back-end service to reach (SPN)</label><span class="tooltiptext">The back-end SPN to reach on the user's behalf. For classic delegation it must appear in the front end's msDS-AllowedToDelegateTo, exactly.</span></div>
     <input type="text" id="krb_deleg_target" class="krb-field" spellcheck="false"
-           placeholder="HTTP/backend.example.com">
+           placeholder="HTTP/backend.example.com" list="krb_service_principals">
+    <datalist id="krb_service_principals"></datalist>
     <div class="tooltip"><label class="krb-check"><input type="checkbox" id="krb_resource_based">
       send <code>PA-PAC-OPTIONS</code> with the resource-based bit</label><span class="tooltiptext">Use the resource-based route, which sends PA-PAC-OPTIONS. The permission then lives on the TARGET as msDS-AllowedToActOnBehalfOfOtherIdentity rather than on the front end — the inversion that is the whole security story of RBCD. Without this option a KDC that would only allow that route answers KDC_ERR_BADOPTION, mentioning nothing about padata.</span></div>
     <div class="krb-buttons">
@@ -262,6 +312,15 @@ this service as anybody&rdquo;.</p>
     </details>
   </div>
   <div id="krb_trail_pane" class="krb-output"></div>
+  <!-- The next hop, in one click (#670): the ticket just obtained is the
+       ticket the TARGET service received, so it becomes the evidence and the
+       target — if its keytab is loaded — becomes the acting service. -->
+  <div class="krb-buttons">
+    <input type="button" id="krb_handoff_button" class="btn2"
+           value="Continue the chain as the target service, with this ticket as its evidence"
+           disabled="disabled">
+  </div>
+  <div id="krb_handoff_status" class="krb-status"></div>
   <!-- The same five views as the S4U2Self pane above; the note there explains
        why the reply strip has three extra. The Ticket tab is worth more here
        than anywhere else on the page: this is the ticket that names the
@@ -323,8 +382,12 @@ this service as anybody&rdquo;.</p>
   <div class="krb-buttons">
     <input type="button" id="krb_forward_button" class="btn2"
            value="Get a forwarded TGT and wrap it as a KRB-CRED">
+    <input type="button" id="krb_forwarded_use_button" class="btn2"
+           value="As the receiving service, open the KRB-CRED and hold its TGT"
+           disabled="disabled">
   </div>
   <div id="krb_forward_status" class="krb-status"></div>
+  <div id="krb_forwarded_use_status" class="krb-status"></div>
   <details class="krb-more">
     <summary>Why this is the dangerous one, and the one flag that constrains it</summary>
     <p class="krb-note">The oldest form, and by far the most dangerous. The client asks for a second

@@ -251,10 +251,11 @@ rel="noopener noreferrer">CVE-2022-37967</a>) was added to close, and it is why 
 checked here is reported as <em>not checked</em> rather than as a failure: on a service ticket you do not
 hold the <code>krbtgt</code> key at all.</p>
 
-<p class="krb-intro"><strong>What is still missing.</strong> Constrained delegation &mdash; S4U2Self,
-S4U2Proxy and resource-based constrained delegation &mdash; and cross-realm referrals. A ticket this build
-produces carries a PAC a Windows service can read, but nothing here yet asks a KDC to obtain one
-<em>on behalf of</em> somebody else.</p>
+<p class="krb-intro"><strong>Delegation is on its own page.</strong> S4U2Self, S4U2Proxy (classic and
+resource-based constrained delegation, hop after hop, each service acting from its own keytab), forwarded
+TGTs and renewal are on the <a href="/kerberos_delegation.html">delegation page</a>, which reads the
+PAC&rsquo;s <code>S4U_DELEGATION_INFO</code> trail of every ticket it obtains for a service whose keytab it holds.
+A delegated ticket is presented here like any other. What is still missing is cross-realm referrals.</p>
 
 
 <!--#include file="/partials/krb_tickets.html"-->

@@ -171,12 +171,37 @@ function principalOf(p, realm) {
         nameTypeName.replace(/_/g, "-") : "") + "]";
 }
 
-function row(name, value, note) {
-  return {
+// `field` is the row's STABLE NAME for a page (#670): kerberos_panes.js
+// writes it as `data-field` on the rendered row, so a test or a recorder can
+// point at "the cname" or "the delegation target" without reading the label,
+// which is prose and changes. A section carries a `hook` the same way
+// (`data-section`), and a field is unique only within its section — a
+// TGS-REP has a cname in its Message section and another in its ticket.
+// The names are listed in docs/v0.9.6/kerberos.md and asserted by
+// tests/krb5_describe_output.js; rename one and both say so.
+function row(name, value, note, field) {
+  var out = {
     name: name,
     value: value === undefined || value === null ? "(absent)" : String(value),
     note: note || null
   };
+  if (field) {
+    out.field = field;
+  }
+  return out;
+}
+
+// A ticket-flags row, which carries the flag NAMES as a list beside the
+// joined text. The page renders one marked chip per flag
+// (`data-field="flag-forwardable"`, `flag-ok-as-delegate`, …), because the
+// two flags a delegation turns on are worth pointing at one at a time.
+function flagsRow(names, note) {
+  log.debug("Entering flagsRow().");
+  var list = (names || []).slice();
+  var out = row("flags", list.join(", ") || "(none)", note, "flags");
+  out.flagList = list;
+  log.debug("Leaving flagsRow().");
+  return out;
 }
 
 function etypeListOf(ids) {
@@ -392,21 +417,21 @@ function ticketKeyGuidance(ticket, reported) {
 function describeReportedTicketContents(reported) {
   log.debug("Entering describeReportedTicketContents().");
   var rows = [
-    row("flags", (reported.flagNames || []).join(", ") || "(none)"),
+    flagsRow(reported.flagNames || []),
     row("key", (reported.sessionKey && reported.sessionKey.etypeName
         ? reported.sessionKey.etypeName + ", " : "") +
       ((reported.sessionKey && reported.sessionKey.hex) || "(absent)"),
       "the SESSION key — a credential in itself, and the one field here the " +
       "client needs rather than merely wants: it is what signs the next " +
-      "request"),
-    row("crealm", reported.crealm),
-    row("cname", reported.cname),
-    row("authtime", timeOf(reported.authtime)),
-    row("starttime", timeOf(reported.starttime)),
-    row("endtime", timeOf(reported.endtime)),
-    row("renew-till", timeOf(reported.renewTill)),
-    row("srealm", reported.srealm),
-    row("sname", reported.sname),
+      "request", "session-key"),
+    row("crealm", reported.crealm, null, "crealm"),
+    row("cname", reported.cname, null, "cname"),
+    row("authtime", timeOf(reported.authtime), null, "authtime"),
+    row("starttime", timeOf(reported.starttime), null, "starttime"),
+    row("endtime", timeOf(reported.endtime), null, "endtime"),
+    row("renew-till", timeOf(reported.renewTill), null, "renew-till"),
+    row("srealm", reported.srealm, null, "srealm"),
+    row("sname", reported.sname, null, "sname"),
     row("authorization-data", "(not repeated in the reply)",
       "The one field the KDC does not tell the client about, and on Active " +
       "Directory it is the PAC — the SIDs and group memberships a Windows " +
@@ -417,6 +442,7 @@ function describeReportedTicketContents(reported) {
   log.debug("Leaving describeReportedTicketContents().");
   return {
     title: "EncTicketPart — as the KDC reported it",
+    hook: "ticket-reported",
     note: reported.source + " These are the ticket's contents on the KDC's " +
       "word rather than out of the ciphertext above, which is the most a " +
       "client can have: the two agree unless the KDC is lying, and only " +
@@ -485,6 +511,7 @@ async function describeTicket(ticket, keys, problems, known) {
   var whose = msgs.principalToString(ticket.sname, ticket.realm);
   var section = {
     title: "Ticket",
+    hook: "ticket",
     note: "Encrypted under the SERVICE principal " + whose + "'s own " +
         "long-term key, so its holder cannot read it" +
         (reported
@@ -493,8 +520,9 @@ async function describeTicket(ticket, keys, problems, known) {
             "it to see inside."),
     rows: [
       row("tkt-vno", ticket.tktVno),
-      row("realm", ticket.realm),
-      row("sname", principalOf(ticket.sname, ticket.realm))
+      row("realm", ticket.realm, null, "ticket-realm"),
+      row("sname", principalOf(ticket.sname, ticket.realm), null,
+          "ticket-sname")
     ],
     sections: [describeEncryptedData(ticket.encPart, "Ticket enc-part " +
         "(EncTicketPart)")]
@@ -532,16 +560,15 @@ async function describeTicket(ticket, keys, problems, known) {
 async function describeEncTicketPart(p, usedKey, problems, keys) {
   log.debug("Entering describeEncTicketPart().");
   var rows = [
-    row("flags", msgs.ticketFlagNames(p.flags).join(", ") || "(none)",
-        "bits " + p.flags.join(", ")),
+    flagsRow(msgs.ticketFlagNames(p.flags), "bits " + p.flags.join(", ")),
     row("key", p.key.etypeName + ", " + hexOf(p.key.key), "the SESSION key — " +
-        "a credential in itself"),
-    row("crealm", p.crealm),
-    row("cname", principalOf(p.cname, p.crealm)),
-    row("authtime", timeOf(p.authtime)),
-    row("starttime", timeOf(p.starttime)),
-    row("endtime", timeOf(p.endtime)),
-    row("renew-till", timeOf(p.renewTill))
+        "a credential in itself", "session-key"),
+    row("crealm", p.crealm, null, "crealm"),
+    row("cname", principalOf(p.cname, p.crealm), null, "cname"),
+    row("authtime", timeOf(p.authtime), null, "authtime"),
+    row("starttime", timeOf(p.starttime), null, "starttime"),
+    row("endtime", timeOf(p.endtime), null, "endtime"),
+    row("renew-till", timeOf(p.renewTill), null, "renew-till")
   ];
   if (p.caddr) {
     rows.push(row("caddr", p.caddr.map(function (a) {
@@ -592,6 +619,7 @@ async function describeEncTicketPart(p, usedKey, problems, keys) {
   log.debug("Leaving describeEncTicketPart().");
   return {
     title: "EncTicketPart (decrypted)",
+    hook: "enc-ticket-part",
     note: usedKey ? "Decrypted with " + (usedKey.label || "a supplied key") +
         "." : null,
     rows: rows,
@@ -630,6 +658,7 @@ async function describePac(found, keys, problems, serviceKey) {
 
   var section = {
     title: "PAC (Privilege Attribute Certificate)",
+    hook: "pac",
     note: "Found at " + found.path + ". " + found.bytes.length + " bytes in " +
         parsed.cBuffers +
       " buffer(s). This is what a Windows service reads to decide what the " +
@@ -662,10 +691,11 @@ async function describePac(found, keys, problems, serviceKey) {
   if (client && client.parsed) {
     section.sections.push({
       title: "Client name and ticket information",
+      hook: "pac-client-info",
       note: "Used to check the PAC belongs to this ticket's client rather " +
           "than to another one.",
       rows: [
-        row("name", client.parsed.name),
+        row("name", client.parsed.name, null, "pac-client-name"),
         row("ClientId", client.parsed.clientId.text,
           "the INITIAL TGT's authentication time, which is the same across " +
               "every service " +
@@ -679,12 +709,13 @@ async function describePac(found, keys, problems, serviceKey) {
     var u = upn.parsed;
     section.sections.push({
       title: "UPN and DNS information",
+      hook: "pac-upn-dns-info",
       rows: [
-        row("UPN", u.upn),
-        row("DNS domain name", u.dnsDomainName),
+        row("UPN", u.upn, null, "pac-upn"),
+        row("DNS domain name", u.dnsDomainName, null, "pac-dns-domain"),
         row("SAM name", u.samName, u.extended ? null : "only present when " +
-            "the S flag is set"),
-        row("SID", u.sid ? u.sid.text : null),
+            "the S flag is set", "pac-sam-name"),
+        row("SID", u.sid ? u.sid.text : null, null, "pac-upn-sid"),
         row("flags", u.flagNames.join("\n") || "(none set)")
       ]
     });
@@ -707,12 +738,29 @@ async function describePac(found, keys, problems, serviceKey) {
   if (requestor && requestor.parsed) {
     section.sections.push({
       title: "PAC requestor",
+      hook: "pac-requestor",
       note: "The SID of the account that ASKED for this ticket. In a " +
           "delegation flow that is " +
         "not the account the ticket is for, which is the whole point of the " +
             "buffer.",
       rows: [row("SID", requestor.parsed.sid.text +
-        (requestor.parsed.name ? "  (" + requestor.parsed.name + ")" : ""))]
+        (requestor.parsed.name ? "  (" + requestor.parsed.name + ")" : ""),
+        null, "pac-requestor-sid")]
+    });
+  }
+
+  // S4U_DELEGATION_INFO ([MS-PAC] section 2.9): the only record IN a ticket
+  // that it came out of constrained delegation, and the reason a reader opens
+  // this PAC at all on the delegation page (#670).
+  var delegation = kpac.bufferOfType(parsed, kpac.TYPE.DELEGATION_INFO);
+  if (delegation && delegation.parsed) {
+    section.sections.push(describeDelegationInfo(delegation.parsed));
+  } else if (delegation) {
+    section.sections.push({
+      title: "Constrained delegation information (S4U_DELEGATION_INFO)",
+      hook: "s4u-delegation-info",
+      rows: [row("does not parse", delegation.error ||
+          "(no reason recorded)")]
     });
   }
 
@@ -778,20 +826,61 @@ async function describePac(found, keys, problems, serviceKey) {
   return section;
 }
 
+// S4U_DELEGATION_INFO as a section. Each transited service is a row of its
+// own, numbered oldest first, so a page can point at one hop of the chain
+// (`s4u-transited-0` is the first service that delegated). [MS-PAC] section
+// 2.9 records the list in the order the KDC appended it — the first S4U2Proxy
+// hop first — and the target as the bare service name the ticket may next be
+// used at; Samba and MIT write the transited names with their realm and the
+// target without, which is what iya-sts writes too (its #489).
+function describeDelegationInfo(info) {
+  log.debug("Entering describeDelegationInfo().");
+  var services = info.transitedServices || [];
+  var rows = [
+    row("S4U2proxyTarget", info.s4u2proxyTarget,
+      "the service this ticket was issued FOR by the last S4U2Proxy — the " +
+      "bare service name, with no realm", "s4u-target"),
+    row("transited services", services.length,
+      services.length
+        ? "every service that delegated, OLDEST FIRST: the first row is the " +
+          "service the user authenticated to, the last the one that made " +
+          "the final S4U2Proxy request"
+        : "no service is recorded as having delegated", "s4u-transited-count")
+  ];
+  services.forEach(function (name, i) {
+    rows.push(row("transited service " + (i + 1) +
+        (i === 0 ? " (oldest)" : "") +
+        (i === services.length - 1 && i !== 0 ? " (newest)" : ""),
+        name, null, "s4u-transited-" + i));
+  });
+  log.debug("Leaving describeDelegationInfo(). " + services.length +
+      " hop(s).");
+  return {
+    title: "Constrained delegation information (S4U_DELEGATION_INFO)",
+    hook: "s4u-delegation-info",
+    note: "The audit trail of a constrained-delegation chain, appended " +
+      "by the KDC on each S4U2Proxy hop. It is the one record inside the " +
+      "ticket that the client named in it never presented the ticket " +
+      "itself.",
+    rows: rows
+  };
+}
+
 function describeLogonInfo(info, problems) {
   log.debug("Entering describeLogonInfo().");
   var rows = [
     row("account", info.effectiveName, info.fullName ? "full name: " +
-        info.fullName : null),
+        info.fullName : null, "pac-user"),
     row("account SID", info.userSid,
       "assembled from LogonDomainId + UserId (" + info.userId + ") — a PAC " +
-          "never carries it whole"),
+          "never carries it whole", "pac-user-sid"),
     row("primary group SID", info.primaryGroupSid, "RID " +
         info.primaryGroupId +
       (kpac.ridName(info.primaryGroupId) ? ", " +
-          kpac.ridName(info.primaryGroupId) : "")),
+          kpac.ridName(info.primaryGroupId) : ""), "pac-primary-group-sid"),
     row("logon domain", info.logonDomainName +
-      (info.logonDomainId ? "  (" + info.logonDomainId.text + ")" : "")),
+      (info.logonDomainId ? "  (" + info.logonDomainId.text + ")" : ""),
+      null, "pac-logon-domain"),
     row("logon server", info.logonServer, "the DC that issued the initial TGT"),
     row("UserAccountControl", info.userAccountControlNames.join("\n") ||
         "(none set)",
@@ -813,7 +902,7 @@ function describeLogonInfo(info, problems) {
       }).join("\n")
       : "(none)",
       "groups in the ACCOUNT's domain, given as RIDs — the SID is the domain " +
-          "SID plus the RID")
+          "SID plus the RID", "pac-groups")
   ];
 
   if (info.extraSids.length) {
@@ -824,7 +913,7 @@ function describeLogonInfo(info, problems) {
       }).join("\n"),
       "SIDs from outside the account's domain, and the well-known ones that " +
           "record HOW the " +
-      "identity was established"));
+      "identity was established", "pac-extra-sids"));
   }
   if (info.resourceGroups.length) {
     rows.push(row("resource groups (" + info.resourceGroups.length + ")",
@@ -836,7 +925,7 @@ function describeLogonInfo(info, problems) {
       }).join("\n"),
       "domain-local groups in the RESOURCE's domain, which is a different " +
           "domain SID from the " +
-      "account's"));
+      "account's", "pac-resource-groups"));
   }
   if (info.userSessionKey &&
       !prim.toBytes(info.userSessionKey).every(function (b) { return b === 0; })) {
@@ -855,6 +944,7 @@ function describeLogonInfo(info, problems) {
   log.debug("Leaving describeLogonInfo().");
   return {
     title: "Logon information (KERB_VALIDATION_INFO)",
+    hook: "pac-logon-info",
     note: "NDR-encoded ([MS-RPCE] section 2.2.6), which is why this one " +
         "buffer starts with " +
       "01 10 08 00 cc cc cc cc. These groups are what a Windows service " +
@@ -1151,11 +1241,12 @@ async function describeKdcRep(rep, keys, problems, known) {
       rows: [
         row("pvno", rep.pvno),
         row("msg-type", rep.msgType + " (" + kind + ")"),
-        row("crealm", rep.crealm),
-        row("cname", principalOf(rep.cname, rep.crealm))
+        row("crealm", rep.crealm, null, "crealm"),
+        row("cname", principalOf(rep.cname, rep.crealm), null, "cname")
       ]
     }]
   };
+  doc.sections[0].hook = "message";
   if (rep.padata.length) {
     doc.sections.push({
       title: "padata",
@@ -1247,21 +1338,22 @@ async function describeKdcRep(rep, keys, problems, known) {
               "requires a client to accept it — this one does."
             : null),
         row("key", part.key.etypeName + ", " + hexOf(part.key.key),
-            "the session key"),
-        row("nonce", part.nonce, "must equal the request's"),
-        row("flags", msgs.ticketFlagNames(part.flags).join(", ") || "(none)"),
-        row("authtime", timeOf(part.authtime)),
-        row("starttime", timeOf(part.starttime)),
-        row("endtime", timeOf(part.endtime)),
-        row("renew-till", timeOf(part.renewTill)),
+            "the session key", "session-key"),
+        row("nonce", part.nonce, "must equal the request's", "nonce"),
+        flagsRow(msgs.ticketFlagNames(part.flags)),
+        row("authtime", timeOf(part.authtime), null, "authtime"),
+        row("starttime", timeOf(part.starttime), null, "starttime"),
+        row("endtime", timeOf(part.endtime), null, "endtime"),
+        row("renew-till", timeOf(part.renewTill), null, "renew-till"),
         row("key-expiration", timeOf(part.keyExpiration),
           part.keyExpiration ? "the password expiry the KDC is reporting" :
               null),
-        row("srealm", part.srealm),
-        row("sname", principalOf(part.sname, part.srealm))
+        row("srealm", part.srealm, null, "srealm"),
+        row("sname", principalOf(part.sname, part.srealm), null, "sname")
       ];
       doc.sections.push({
         title: "Enc" + (isTgs ? "TGS" : "AS") + "RepPart (decrypted)",
+        hook: "enc-kdc-rep-part",
         note: "Decrypted with " + (got.usedKey.label || "a supplied key") +
             " at key usage " + got.usage + ".",
         rows: rows
@@ -2162,8 +2254,118 @@ async function keysFromPassword(password, salt, etypes) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// A DELEGATED TICKET, SUMMARISED FOR THE PAGE THAT OBTAINED IT (#670).
+//
+// The delegation page's trail pane: the handful of fields a delegation chain
+// is ABOUT, out of one ticket, in one short table — who the ticket names
+// (cname, and the PAC's account and SID), what it is for (sname), whether it
+// can go one hop further (forwardable, ok-as-delegate), who asked for it (the
+// PAC requestor) and the trail itself (S4U_DELEGATION_INFO). The full
+// structure is in the reply pane above it; this exists so a reader, or a
+// camera, finds the six facts without scrolling a PAC.
+//
+// It needs the TARGET service's long-term key, because everything but the
+// sname is inside the ciphertext. The keys are the ones the page holds — on
+// the delegation page, the keytabs it was handed for the services it acts as
+// — and without one it says which key would open it rather than guessing.
+// ---------------------------------------------------------------------------
+async function describeDelegatedTicket(ticketInput, keys) {
+  log.debug("Entering describeDelegatedTicket().");
+  var ticket = ticketInput && ticketInput.encPart ? ticketInput :
+      msgs.readTicket(prim.toBytes(ticketInput));
+  var whose = msgs.principalToString(ticket.sname, ticket.realm);
+  var rows = [
+    row("sname", principalOf(ticket.sname, ticket.realm),
+        "the service this ticket is FOR", "ticket-sname")
+  ];
+  var attempt = await tryDecrypt(ticket.encPart,
+      kcrypto.KEY_USAGE.KDC_REP_TICKET, keys,
+      "Load " + whose + "'s keytab to open it: a ticket is sealed under the " +
+      "long-term key of the service it is for.");
+  if (!attempt.ok) {
+    rows.push(row("opened", "no", attempt.note, "ticket-opened"));
+    log.debug("Leaving describeDelegatedTicket(). Not opened.");
+    return {
+      opened: false,
+      delegation: null,
+      section: {
+        title: "The delegated ticket, as " + whose + " would read it",
+        hook: "delegation-summary",
+        rows: rows
+      }
+    };
+  }
+  var part = msgs.readEncTicketPart(attempt.plain);
+  var flagNames = msgs.ticketFlagNames(part.flags);
+  rows.push(row("cname", principalOf(part.cname, part.crealm),
+      "the USER the ticket names — never the service that asked for it",
+      "cname"));
+  rows.push(flagsRow(flagNames,
+      flagNames.indexOf("forwardable") !== -1
+        ? "forwardable: the holder may present it as evidence for one more " +
+          "hop of classic constrained delegation"
+        : "NOT forwardable: classic constrained delegation stops here; " +
+          "only resource-based delegation could go further"));
+  var delegation = null;
+  var found = kpac.findPacs(part.authorizationData || []);
+  if (!found.length) {
+    rows.push(row("PAC", "none", "this ticket carries no PAC, so there is " +
+        "no delegation trail to read", "pac-absent"));
+  } else {
+    var parsed = null;
+    try {
+      parsed = kpac.parsePac(found[0].bytes);
+    } catch (e) {
+      rows.push(row("PAC", "does not parse", e.message, "pac-absent"));
+    }
+    if (parsed) {
+      var logon = kpac.bufferOfType(parsed, kpac.TYPE.LOGON_INFO);
+      if (logon && logon.parsed) {
+        rows.push(row("PAC account", logon.parsed.effectiveName, null,
+            "pac-user"));
+        rows.push(row("PAC account SID", logon.parsed.userSid, null,
+            "pac-user-sid"));
+      }
+      var requestor = kpac.bufferOfType(parsed, kpac.TYPE.REQUESTOR_SID);
+      if (requestor && requestor.parsed) {
+        rows.push(row("PAC requestor SID", requestor.parsed.sid.text,
+            "the account that ASKED the KDC for this ticket",
+            "pac-requestor-sid"));
+      }
+      var info = kpac.bufferOfType(parsed, kpac.TYPE.DELEGATION_INFO);
+      if (info && info.parsed) {
+        delegation = {
+          s4u2proxyTarget: info.parsed.s4u2proxyTarget,
+          transitedServices: (info.parsed.transitedServices || []).slice()
+        };
+        describeDelegationInfo(info.parsed).rows.forEach(function (r) {
+          rows.push(r);
+        });
+      } else {
+        rows.push(row("S4U_DELEGATION_INFO", "absent",
+            "no S4U2Proxy produced this ticket: it is an ordinary or an " +
+            "S4U2Self ticket", "s4u-absent"));
+      }
+    }
+  }
+  log.debug("Leaving describeDelegatedTicket(). opened.");
+  return {
+    opened: true,
+    delegation: delegation,
+    section: {
+      title: "The delegated ticket, as " + whose + " would read it",
+      hook: "delegation-summary",
+      note: "Opened with " + (attempt.usedKey.label || "a held key") + ".",
+      rows: rows
+    }
+  };
+}
+
 module.exports = {
   describe: describe,
+  describeDelegatedTicket: describeDelegatedTicket,
+  describeDelegationInfo: describeDelegationInfo,
   parseInput: parseInput,
   keysFromPassword: keysFromPassword,
   // exposed for the tests, which check the formatting rules directly

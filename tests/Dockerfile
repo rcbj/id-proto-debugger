@@ -607,6 +607,7 @@ COPY tests/krb5_field_naming.js ./
 # The ticket history store. It loads client/src/kerberos_panes.js, which the
 # krb5 block above already copies flat beside the codec it requires.
 COPY tests/krb5_ticket_history.js ./
+COPY tests/krb5_delegation_chain.js ./
 COPY client/src/kerberos_panes.js ./
 # kerberos_panes.js requires ./kerberos_hex inside a function, so a flat copy
 # that reached that path without it would fail when called (#429).

@@ -43,6 +43,9 @@
 // and that is the single most common misunderstanding about it.
 // ---------------------------------------------------------------------------
 const assert = require("assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const { Builder, By, until } = require("selenium-webdriver");
 const chrome = require("selenium-webdriver/chrome");
 const { Command, Option } = require("commander");
@@ -88,6 +91,15 @@ var classicTarget = process.env.KRB5_CLASSIC_TARGET ||
 var rbcdTarget = process.env.KRB5_RBCD_TARGET || "HTTP/rbcd.example.com";
 var unauthorizedTarget = process.env.KRB5_UNAUTHORIZED_TARGET ||
     "HTTP/web.example.com";
+// THE MULTI-HOP CHAIN (#670): three services of this job's own, each with a
+// keytab iya-sts creates for it, so the page acts as each in turn with
+// `kinit -k`. Their own names rather than the frontend's: rotating the
+// frontend's key for a keytab would break the password the AS page uses.
+var chain = [
+  process.env.KRB5_CHAIN_HOP1 || "HTTP/deleg-hop1.example.com",
+  process.env.KRB5_CHAIN_HOP2 || "HTTP/deleg-hop2.example.com",
+  process.env.KRB5_CHAIN_HOP3 || "HTTP/deleg-hop3.example.com"
+];
 
 async function waitForText(driver, id, pattern, timeoutMs, what) {
   // Content, not elements: every field on this page is static markup, so
@@ -1022,6 +1034,162 @@ async function theHistoryNamesTheUserRatherThanAnObject(driver) {
 }
 
 // ---------------------------------------------------------------------------
+// THE MULTI-HOP CHAIN (#670), as the demonstration drives it.
+//
+// hop1 acts as itself from its keytab, S4U2Self for the impersonated user,
+// S4U2Proxy to hop2; "continue the chain" hands that ticket to hop2 as its
+// evidence and acts as hop2 from ITS keytab; S4U2Proxy to hop3. With the
+// keytabs loaded the page opens each delegated ticket and draws its
+// S4U_DELEGATION_INFO, so the stable hooks a recorder points at are asserted
+// here — data-section="delegation-summary", data-field="s4u-target",
+// "s4u-transited-0" oldest first — beside the flag chips.
+// ---------------------------------------------------------------------------
+async function serviceKeytabFile(base, spn) {
+  log.debug("Entering serviceKeytabFile(). " + spn);
+  let r = await registry.adminPost(base, "/kerberos/principals/create-service",
+      { spn: spn });
+  if (!(r && r.keytab)) {
+    // A rerun: the SPN holds a key already, so rotate it, which answers a
+    // keytab with the new key.
+    r = await registry.adminPost(base, "/kerberos/principals/rotate-service",
+        { spn: spn });
+  }
+  assert.ok(r && r.keytab, "iya-sts answered no keytab for " + spn + ": " +
+      JSON.stringify(r).slice(0, 300));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "krb-kt-")),
+      spn.replace(/[^A-Za-z0-9.]/g, "_") + ".keytab");
+  fs.writeFileSync(file, Buffer.from(String(r.keytab), "base64"));
+  log.debug("Leaving serviceKeytabFile().");
+  return file;
+}
+
+async function fieldText(driver, section, name) {
+  log.debug("Entering fieldText(). " + section + " " + name);
+  const found = await driver.findElements(By.css(
+      "#krb_trail_pane [data-section=\"" + section + "\"] [data-field=\"" +
+      name + "\"]"));
+  const text = found.length ? await found[0].getText() : null;
+  log.debug("Leaving fieldText(). " + text);
+  return text;
+}
+
+async function aChainOfThreeServicesIsDrivenHopByHop(driver, keytabs) {
+  log.debug("Entering aChainOfThreeServicesIsDrivenHopByHop().");
+  await loadUrl(driver, baseUrl + "/kerberos_delegation.html");
+  await setField(driver, "krb_realm", realm);
+  await setField(driver, "krb_kdc_host", kdcHost);
+  await setField(driver, "krb_kdc_port", kdcPort);
+  // The keytab controls are folded on arrival (the first-screen budget); a
+  // reader opens the fold, and so does this.
+  await driver.executeScript(
+      "document.getElementById('krb_keytab_details').open = true;");
+  await driver.findElement(By.id("krb_service_keytab"))
+    .sendKeys(keytabs.join("\n"));
+  const loaded = await waitForText(driver, "krb_keytab_status",
+      /Loaded|Not loaded/, 20000, "the keytab status");
+  assert.ok(/Loaded 3 service keys/.test(loaded), "all three keytabs " +
+      "should load: " + loaded);
+
+  // Act as hop1: kinit -k.
+  await driver.executeScript("document.getElementById(" +
+      "'krb_acting_service').value = arguments[0];", chain[0] + "@" + realm);
+  await click(driver, "krb_act_as_button");
+  const acting = await waitForText(driver, "krb_keytab_status",
+      /Acting as|No TGT|could not/, 40000, "acting as hop1");
+  assert.ok(new RegExp("Acting as " + chain[0]).test(acting),
+      "hop1 should get its TGT from its keytab: " + acting);
+
+  await setField(driver, "krb_impersonate", impersonate);
+  await click(driver, "krb_s4u2self_button");
+  const self = await waitForText(driver, "krb_s4u2self_status",
+      /Got a ticket for|error|refused|failed/i, 40000, "S4U2Self as hop1");
+  assert.ok(/Got a ticket for/.test(self), "S4U2Self as hop1: " + self);
+
+  // Hop 1 -> 2.
+  await setField(driver, "krb_deleg_target", chain[1]);
+  await driver.executeScript(
+    "var b = document.getElementById('krb_resource_based'); if (b && " +
+        "b.checked) b.click();");
+  await click(driver, "krb_s4u2proxy_button");
+  const first = await waitForText(driver, "krb_s4u2proxy_status",
+      /Got a ticket for|BADOPTION|refused|error/i, 40000, "hop1 -> hop2");
+  assert.ok(/Got a ticket for/.test(first), "hop1 -> hop2: " + first);
+  await waitForText(driver, "krb_trail_pane", /S4U2proxyTarget/, 20000,
+      "the trail after hop 1");
+  assert.strictEqual(await fieldText(driver, "delegation-summary",
+      "s4u-target"), chain[1], "the first hop's target, bare");
+  assert.strictEqual(await fieldText(driver, "delegation-summary",
+      "s4u-transited-0"), chain[0] + "@" + realm, "hop1 transited");
+  assert.ok(await fieldText(driver, "delegation-summary",
+      "flag-forwardable"), "the forwardable chip, which the next hop needs");
+
+  // Continue the chain: hop2 acts with the ticket it received.
+  await click(driver, "krb_handoff_button");
+  const handed = await waitForText(driver, "krb_handoff_status",
+      /Now acting as|could not|Load /, 40000, "the hand-off");
+  assert.ok(new RegExp("Now acting as " + chain[1]).test(handed),
+      "the hand-off should act as hop2: " + handed);
+  const evidence = await driver.findElement(By.id("krb_evidence_pane"))
+    .getText();
+  assert.ok(new RegExp(impersonate).test(evidence) &&
+      evidence.indexOf(chain[1]) !== -1, "the evidence is now the user's " +
+      "ticket to hop2: " + evidence);
+
+  // Hop 2 -> 3.
+  await setField(driver, "krb_deleg_target", chain[2]);
+  await click(driver, "krb_s4u2proxy_button");
+  // The first hop's success is still in the status line, so the wait names
+  // the second hop's target, or a refusal.
+  const third = chain[2].replace(/[/.]/g, "\\$&");
+  const second = await waitForText(driver, "krb_s4u2proxy_status",
+      new RegExp("Got a ticket for .* to " + third + "|BADOPTION|refused|" +
+      "error", "i"), 40000, "hop2 -> hop3");
+  assert.ok(/Got a ticket for/.test(second) &&
+      new RegExp(chain[2]).test(second), "hop2 -> hop3: " + second);
+  await waitForText(driver, "krb_trail_pane",
+      new RegExp(third), 20000,
+      "the trail after hop 2");
+  assert.strictEqual(await fieldText(driver, "delegation-summary",
+      "s4u-target"), chain[2], "the second hop's target, bare");
+  assert.strictEqual(await fieldText(driver, "delegation-summary",
+      "s4u-transited-0"), chain[0] + "@" + realm, "oldest first");
+  assert.strictEqual(await fieldText(driver, "delegation-summary",
+      "s4u-transited-1"), chain[1] + "@" + realm, "then hop2");
+  assert.ok(new RegExp("^" + impersonate).test(await fieldText(driver,
+      "delegation-summary", "cname")), "the ticket still names the user");
+  log.info("[delegation] a three-service chain was driven hop by hop, " +
+      "each hop acting from its keytab with the ticket it received");
+  log.debug("Leaving aChainOfThreeServicesIsDrivenHopByHop().");
+}
+
+async function configureChain(base) {
+  log.debug("Entering configureChain().");
+  const keytabs = [];
+  for (let i = 0; i < chain.length; i++) {
+    keytabs.push(await serviceKeytabFile(base, chain[i]));
+  }
+  const idOf = function (spn) {
+    log.debug("Entering idOf(). " + spn);
+    log.debug("Leaving idOf().");
+    return spn + "@" + realm;
+  };
+  const createFor = function (spn) {
+    log.debug("Entering createFor(). " + spn);
+    log.debug("Leaving createFor().");
+    return { protocols: ["krb5"],
+             fields: { krb5ServicePrincipalName: [idOf(spn)] } };
+  };
+  for (let i = 0; i + 1 < chain.length; i++) {
+    await registry.allowHop(base, {
+      actor: idOf(chain[i]), target: idOf(chain[i + 1]),
+      createActor: createFor(chain[i]), createTarget: createFor(chain[i + 1]),
+      why: "the delegation page's multi-hop chain (#670)" });
+  }
+  log.debug("Leaving configureChain().");
+  return keytabs;
+}
+
+// ---------------------------------------------------------------------------
 // THE RULES THE THREE S4U CASES NEED, written onto iya-sts's application
 // entries before the browser starts. Since iya-sts #186 Kerberos delegation is
 // its one delegation policy, enforced in BOTH modes, over attributes on the
@@ -1090,6 +1258,7 @@ async function test() {
               "up) and make sure the api\'s krb5AllowedPorts includes " +
               kdcPort + ".");
   await configureDelegationPolicy();
+  const chainKeytabs = await configureChain(registry.baseOf(stsUrl));
 
   const options = new chrome.Options();
   // --headless=new, never bare --headless: the Chrome 121 the image
@@ -1116,6 +1285,8 @@ async function test() {
     // exchanges: this reads the rows the four exchanges above it opened.
     await theHistoryNamesTheUserRatherThanAnObject(driver);
     await theEvidenceTicketIsCoveredByTheStorageOptOut(driver);
+    // Last: it acts as three other services, so the TGT slot is theirs after.
+    await aChainOfThreeServicesIsDrivenHopByHop(driver, chainKeytabs);
 
     const errors = await severeErrors(driver);
     assert.deepStrictEqual(errors, [],
