@@ -17,6 +17,10 @@ var engine = require("./gnap_client");
 var panes = require("./panes");
 // The HTTP tab of each pane that makes a call (OAuth2's drawing).
 var httpView = require("./http_view");
+// The named keys are stored through the secret-storage engine (#672): the
+// storage model declares them a session key, so sessionSet() keeps them for
+// this tab only and never in localStorage.
+var secretStorage = require("./secret_storage");
 // The access token's claims, one hook per claim (#672). claim_view.js escapes
 // every value; DOMPurify is the second line before the markup is inserted.
 var claimView = require("./claim_view");
@@ -42,9 +46,11 @@ var KEY_STORAGE = "gnap_private_jwk";
 var MTLS_KEY_STORAGE = "gnap_mtls_key";
 var STATE_STORAGE = "gnap_state";
 // The named keys (#672): one private JWK per tier of a chain, so the page
-// can sign hop by hop as each tier. Key material like gnap_private_jwk, and
-// it follows the same save box: cleared, it is removed at once and on load,
-// and the names then last only as long as the page.
+// can sign hop by hop as each tier. Several private keys (a symmetric HS256
+// one among them) in one place, so they are not kept like gnap_private_jwk:
+// they go through secret_storage.js into sessionStorage, last as long as the
+// tab, and only while the save box is ticked. Cleared, they are removed at
+// once and on load, and the names then last only as long as the page.
 var NAMED_KEYS_STORAGE = "gnap_named_keys";
 
 var privateJwk = null;
@@ -120,11 +126,8 @@ function persist() {
   } else {
     localStorage.removeItem(KEY_STORAGE);
   }
-  if (save && Object.keys(namedKeys).length) {
-    localStorage.setItem(NAMED_KEYS_STORAGE, JSON.stringify(namedKeys));
-  } else {
-    localStorage.removeItem(NAMED_KEYS_STORAGE);
-  }
+  secretStorage.sessionSet(window.sessionStorage, NAMED_KEYS_STORAGE,
+    save && Object.keys(namedKeys).length ? JSON.stringify(namedKeys) : "");
   if (save && val("gnap_mtls_key").trim()) {
     localStorage.setItem(MTLS_KEY_STORAGE, val("gnap_mtls_key"));
   } else {
@@ -208,7 +211,8 @@ function loadState() {
   var insecure = document.getElementById("gnap_insecure");
   insecure.checked = state.insecure === true;
   if (box.checked) {
-    var storedNames = localStorage.getItem(NAMED_KEYS_STORAGE);
+    var storedNames = secretStorage.sessionGet(window.sessionStorage,
+      NAMED_KEYS_STORAGE);
     if (storedNames) {
       try {
         namedKeys = JSON.parse(storedNames) || {};
@@ -230,7 +234,7 @@ function loadState() {
   } else {
     localStorage.removeItem(KEY_STORAGE);
     localStorage.removeItem(MTLS_KEY_STORAGE);
-    localStorage.removeItem(NAMED_KEYS_STORAGE);
+    secretStorage.sessionSet(window.sessionStorage, NAMED_KEYS_STORAGE, "");
   }
   renderNamedKeys();
   log.debug("Leaving loadState().");

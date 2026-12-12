@@ -236,7 +236,7 @@ async function gnapPage(driver) {
   log.debug("Entering gnapPage().");
   await loadUrl(driver, baseUrl + "/gnap.html");
   await driver.executeScript("localStorage.removeItem('gnap_state');" +
-    "localStorage.removeItem('gnap_named_keys');" +
+    "sessionStorage.removeItem('gnap_named_keys');" +
     "localStorage.setItem('token_id_token', 'eyJ.latest.idtoken');" +
     "localStorage.removeItem('refresh_token_used');");
   await driver.navigate().refresh();
@@ -277,9 +277,13 @@ async function gnapPage(driver) {
     "getElementById('gnap_key_current').textContent;");
   assert.strictEqual(current, "webapp1");
   const stored = await driver.executeScript(
-    "return JSON.parse(localStorage.getItem('gnap_named_keys') || '{}');");
-  assert.deepStrictEqual(Object.keys(stored).sort(), ["apigw1", "webapp1"],
-    "with the save box ticked the named keys are kept.");
+    "return [JSON.parse(sessionStorage.getItem('gnap_named_keys') || " +
+    "'{}'), localStorage.getItem('gnap_named_keys')];");
+  assert.deepStrictEqual(Object.keys(stored[0]).sort(),
+    ["apigw1", "webapp1"], "with the save box ticked the named keys are " +
+    "kept for the tab.");
+  assert.strictEqual(stored[1], null,
+    "named keys are private keys and never go to localStorage.");
 
   // First hop, with the access rights typed once.
   await driver.executeScript("return gnap.fillAccessGrant();");
@@ -340,7 +344,8 @@ async function gnapPage(driver) {
     "document.getElementById('gnap_key_select').options," +
     "function (o) { return o.value; });");
   assert.deepStrictEqual(left, ["webapp1"]);
-  await driver.executeScript("localStorage.removeItem('gnap_named_keys');" +
+  await driver.executeScript(
+    "sessionStorage.removeItem('gnap_named_keys');" +
     "localStorage.removeItem('gnap_state');");
   log.info("[gnap] named keys, the three templates, Use issued token, the " +
            "claims view and introspection.");

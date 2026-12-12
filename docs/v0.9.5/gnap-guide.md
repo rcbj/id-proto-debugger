@@ -100,8 +100,9 @@ that makes it. Name each key and switch between them:
 **Signing as** under the row names the key in use, or says *an unnamed
 key* after **Generate** or **Use pasted key**. **Rotate the client key**
 on a named key keeps the name, with the new key under it. Named keys are
-private keys: they are kept in `localStorage` only while **Save the private
-key in this browser** is checked, and otherwise last as long as the page.
+private keys: they are kept in `sessionStorage`, for this tab only and never
+in `localStorage`, and only while **Save the private key in this browser**
+is checked; otherwise they last as long as the page.
 
 ## Client certificate (mtls)
 
@@ -369,8 +370,10 @@ In `localStorage`:
   class_id, both nonces, and the continue, access and management tokens and
   URIs. They are kept so a finish redirect back to this page can check the
   hash and carry on.
-* `gnap_private_jwk`, `gnap_mtls_key` and `gnap_named_keys` (the named
-  keys), only while **Save the private key in this browser** is checked.
+* `gnap_private_jwk` and `gnap_mtls_key`, only while **Save the private
+  key in this browser** is checked.
+* In `sessionStorage`, for the tab only: `gnap_named_keys`, the named
+  keys, only while that box is checked.
 * In `gnap_state` also the token handed to this tier and the name of the
   key in use. **User assertion (ID Token)** is not stored.
 * `gnap_access_token`, written when you press **Inspect**.
