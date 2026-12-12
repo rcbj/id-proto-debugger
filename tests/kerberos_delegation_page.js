@@ -1140,7 +1140,7 @@ async function aChainOfThreeServicesIsDrivenHopByHop(driver, keytabs) {
   await click(driver, "krb_s4u2proxy_button");
   // The first hop's success is still in the status line, so the wait names
   // the second hop's target, or a refusal.
-  const third = chain[2].replace(/[/.]/g, "\\$&");
+  const third = chain[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const second = await waitForText(driver, "krb_s4u2proxy_status",
       new RegExp("Got a ticket for .* to " + third + "|BADOPTION|refused|" +
       "error", "i"), 40000, "hop2 -> hop3");
