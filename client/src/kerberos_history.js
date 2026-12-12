@@ -82,6 +82,9 @@ var log = bunyan.createLogger({
 var OPS = {
   AS_NO_PREAUTH: "AS-REQ (no pre-authentication)",
   AS_PREAUTH: "AS-REQ (PA-ENC-TIMESTAMP)",
+  // kinit -k: a service's own TGT from its keytab, on the delegation page
+  // (#670).
+  AS_KEYTAB: "AS-REQ (PA-ENC-TIMESTAMP, keytab key)",
   TGS: "TGS-REQ (service ticket)",
   AP: "AP-REQ (presented to a service)",
   // The two halves of a SPNEGO handshake, logged separately because they are
