@@ -14,6 +14,24 @@ release is numbered, built and published is
 
 In development. Changes are described here as they land.
 
+### Delegation chains, hop by hop: Token Exchange and GNAP
+
+For walking a request through several tiers. The Token Exchange pane on
+step 2 has **Use as next subject token** (the issued token becomes the next
+hop's subject), **Get actor token (client credentials)** (the tier's own
+token as the actor token, through the pane's own Front/Back route), and an
+**Exchange Semantics** menu that sends iya-sts's `exchange_semantics`
+extension; the api's `POST /tokenexchange` forwards it. The GNAP page keeps
+**named keys**, one per tier, and has templates for impersonation by a user
+assertion (an ID Token) and for an RFC 9767 derived token, a **Use issued
+token** action, and introspection that names the resource server's key.
+Token detail, the Token Exchange results' new **Claims** tab and the GNAP
+page draw a token one row per claim, with a nested `act` as a tree, and
+every claim carries a `data-claim` attribute a script or a recording can
+select. [Token Exchange](oauth2-oidc/oauth2-grants.md#a-chain-of-exchanges-hop-by-hop),
+[Token detail](oauth2-oidc/related-tools.md#token-detail),
+[GNAP](gnap-guide.md#named-keys-one-per-tier).
+
 ### LDAP: sessions, client certificates and SASL EXTERNAL
 
 The LDAP page has a **session mode**: *Connect + Bind* opens one connection

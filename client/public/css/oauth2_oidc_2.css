@@ -63,3 +63,24 @@ legend {
 .tooltip .tooltiptext {
   pointer-events: none;
 }
+
+/* The Token Exchange pane's chain controls (#672). */
+.tokenexchange-actor-tools {
+  margin-top: 4px;
+}
+
+.tokenexchange-actor-tools .input {
+  width: 14em;
+}
+
+.tokenexchange-actor-status,
+.tokenexchange-hop-note {
+  font-style: italic;
+  margin-top: 2px;
+  white-space: pre-wrap;
+}
+
+.tokenexchange-hop {
+  font-weight: bold;
+  margin-left: 8px;
+}

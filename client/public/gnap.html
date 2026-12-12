@@ -12,6 +12,7 @@
     <link href="/css/saml_common.css" rel="stylesheet">
     <link href="/css/debugger.css" rel="stylesheet">
     <link href="/css/gnap.css" rel="stylesheet">
+    <link href="/css/claim_view.css" rel="stylesheet">
   </head>
 
   <body>
@@ -108,6 +109,24 @@
     </div>
     <textarea id="gnap_private" class="gnap-mono" rows="4"></textarea>
   </div>
+  <div class="saml-row" id="gnap_named_keys_row">
+    <div class="tooltip gnap-tip">
+      <label for="gnap_key_name">Key name</label>
+      <span class="tooltiptext">A name for the key in use, usually the
+      tier it belongs to (webapp1, apigw1, esb1). A chain is walked by
+      switching keys between hops: each tier signs with its own.</span>
+    </div>
+    <input type="text" id="gnap_key_name" placeholder="e.g. apigw1">
+    <button type="button" id="gnap_key_save" title="Keep the key in use under this name, so it can be switched back to." onclick="return gnap.saveNamedKey();">
+      Save as named key</button>
+    <select id="gnap_key_select" title="The named keys this page holds."></select>
+    <button type="button" id="gnap_key_use" title="Sign with the selected named key from now on." onclick="return gnap.useNamedKey();">
+      Switch to this key</button>
+    <button type="button" id="gnap_key_delete" title="Forget the selected named key." onclick="return gnap.deleteNamedKey();">
+      Delete</button>
+  </div>
+  <p class="gnap-note">Signing as: <span id="gnap_key_current">an
+  unnamed key</span></p>
   </div>
 </fieldset>
 
@@ -264,6 +283,35 @@
     <button type="button" id="gnap_send" title="Sign the request with the client key and send it to the grant endpoint." onclick="return gnap.sendGrant();">
       Send grant request</button>
   </div>
+  <div class="saml-row" id="gnap_delegation_templates">
+    <button type="button" id="gnap_fill_access_grant" title="The first hop of a delegation chain: ask for access rights for the next tier, with an interaction the person approves." onclick="return gnap.fillAccessGrant();">
+      Delegation: first hop, approved by the person</button>
+    <button type="button" id="gnap_fill_assertion" title="Impersonation: present the person's ID Token as user.assertions and skip interaction (RFC 9635 section 2.4)." onclick="return gnap.fillAssertion();">
+      Impersonation: present a user assertion</button>
+    <button type="button" id="gnap_fill_derivation" title="Derive a token for the next tier from the token handed to this one: existing_access_token, no interaction (RFC 9767 section 4)." onclick="return gnap.fillDerivation();">
+      Delegation: derive a downstream token (RFC 9767)</button>
+  </div>
+  <div class="saml-field">
+    <div class="tooltip gnap-tip">
+      <label for="gnap_id_token">User assertion (ID Token)</label>
+      <span class="tooltiptext">The ID Token the impersonation template
+      presents as user.assertions. Empty uses the latest ID Token the
+      OAuth2 / OIDC workflow holds. Its aud must name the client this
+      key belongs to. Not stored.</span>
+    </div>
+    <textarea id="gnap_id_token" class="gnap-mono" rows="2"
+              placeholder="empty: the latest ID Token the debugger holds"></textarea>
+  </div>
+  <div class="saml-field">
+    <div class="tooltip gnap-tip">
+      <label for="gnap_existing_token">Token handed to this tier
+      (existing_access_token)</label>
+      <span class="tooltiptext">The token the derivation template
+      presents. Use issued token, under the access token, puts the last
+      issued token here. Empty uses the access token itself.</span>
+    </div>
+    <textarea id="gnap_existing_token" class="gnap-mono" rows="2"></textarea>
+  </div>
   <div class="saml-field">
     <div class="tooltip gnap-tip">
       <label for="gnap_client_nonce">Client finish nonce</label>
@@ -399,6 +447,30 @@
       issued.</span>
     </div>
     <textarea id="gnap_token" class="gnap-mono" rows="2"></textarea>
+  </div>
+  <div class="saml-row">
+    <button type="button" id="gnap_use_issued_token" title="Hand the issued token to the next tier: it becomes the derivation template's existing_access_token and the signed call's token." onclick="return gnap.useIssuedToken();">
+      Use issued token</button>
+  </div>
+  <div class="saml-field">
+    <div class="tooltip gnap-tip">
+      <label for="gnap_token_object">Issued token, as answered</label>
+      <span class="tooltiptext">The access_token object of the last
+      grant response (its access rights, expiry, key binding, flags and
+      management URI), with the subject and instance_id when the
+      response carried them.</span>
+    </div>
+    <textarea id="gnap_token_object" class="gnap-mono" rows="6"
+              readonly></textarea>
+  </div>
+  <div class="saml-field">
+    <div class="tooltip gnap-tip">
+      <label>Access token claims</label>
+      <span class="tooltiptext">The access token decoded, one row per
+      claim, with act drawn as the actor chain. An opaque or encrypted
+      token has no claims to show.</span>
+    </div>
+    <div id="gnap_token_claims" class="gnap-claims"></div>
   </div>
   <div class="saml-field">
     <div class="tooltip gnap-tip">

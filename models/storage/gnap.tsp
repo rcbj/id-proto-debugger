@@ -21,6 +21,10 @@ model GnapKeys {
   @storageKey(#{ area: "local", class: "ordinary" })
   gnap_mtls_key: unknown;
 
+  /** One private JWK per named tier (#672); follows gnap_save_keypair. */
+  @storageKey(#{ area: "local", class: "ordinary" })
+  gnap_named_keys: unknown;
+
   @storageKey(#{ area: "local", class: "ordinary" })
   gnap_private_jwk: unknown;
 

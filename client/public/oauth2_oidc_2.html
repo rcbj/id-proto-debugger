@@ -17,6 +17,7 @@
     <link href="/css/oauth2_oidc_2.css" rel="stylesheet">
     <link href="/css/bootstrap-responsive.css" rel="stylesheet">
     <link href="/css/debugger.css" rel="stylesheet">
+    <link href="/css/claim_view.css" rel="stylesheet">
   </head>
 
   <body>
@@ -1311,6 +1312,19 @@ function dbgSetAllPanes(expand) {
                 <input id="tokenexchange_delegation" name="tokenexchange-exchange-type" onclick="oauth2_oidc_2.setTokenExchangeType();" type="radio" />
               </td>
             </tr>
+            <tr id="tokenexchange_exchange_semantics_row">
+              <td>
+                <div class="tooltip"><label for="tokenexchange_exchange_semantics">Exchange Semantics (iya-sts extension): </label><span class="tooltiptext">OPTIONAL, and NOT part of RFC 8693: iya-sts's exchange_semantics parameter, which names the semantics outright (delegation or impersonation) instead of leaving the server to infer them from the actor token. Blank sends nothing. Another authorization server will most likely ignore it.</span>
+                </div>
+              </td>
+              <td>
+                <select class="input" id="tokenexchange_exchange_semantics" name="tokenexchange_exchange_semantics">
+                  <option value="" selected="selected">(not sent)</option>
+                  <option value="delegation">delegation</option>
+                  <option value="impersonation">impersonation</option>
+                </select>
+              </td>
+            </tr>
             <tr>
               <td>
                 <div class="tooltip"><label>Subject Token: </label><span class="tooltiptext">REQUIRED. The token representing the identity on whose behalf the request is made. Defaults to the most recent access token obtained from the Token Endpoint (RFC 8693 Section 2.1).</span>
@@ -1343,6 +1357,12 @@ function dbgSetAllPanes(expand) {
               </td>
               <td>
                 <textarea rows="3" cols="60" id="tokenexchange_actor_token" name="tokenexchange_actor_token"></textarea>
+                <div class="tokenexchange-actor-tools">
+                  <input id="tokenexchange_get_actor_token" class="btn2" type="button" value="Get actor token (client credentials)" title="Obtain this tier's own token with the client_credentials grant, using the Client ID, Client Secret, Auth Style and Front/Back choice below, and put it in Actor Token." onclick="return oauth2_oidc_2.getActorTokenButtonClick();" />
+                  <label for="tokenexchange_actor_scope">Scope for it:</label>
+                  <input class="input" id="tokenexchange_actor_scope" name="tokenexchange_actor_scope" type="text" value="" placeholder="optional" />
+                  <div id="tokenexchange_actor_status" class="tokenexchange-actor-status"></div>
+                </div>
               </td>
             </tr>
             <tr id="tokenexchange_actor_token_type_row">
@@ -1447,7 +1467,10 @@ function dbgSetAllPanes(expand) {
               <td>
                 <input id="tokenexchange_btn" class="tokenexchange_btn" type="submit" value="Exchange Token" onclick="return oauth2_oidc_2.tokenExchangeButtonClick();" />
               </td>
-              <td>&nbsp;
+              <td>
+                <input id="tokenexchange_use_as_subject" class="btn2" type="button" value="Use as next subject token" title="Start the next hop of a chain: the token the last exchange issued becomes the Subject Token (typed by its issued_token_type), and Audience, Resource, Actor Token and Client Secret are cleared for the next tier to fill in." disabled="disabled" onclick="return oauth2_oidc_2.useIssuedTokenAsSubject();" />
+                <span id="tokenexchange_hop" class="tokenexchange-hop">Hop 1</span>
+                <div id="tokenexchange_hop_note" class="tokenexchange-hop-note"></div>
               </td>
             </tr>
             <tr>
