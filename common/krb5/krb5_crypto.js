@@ -311,19 +311,11 @@ var KEY_USAGE = {
   GSS_ACCEPTOR_SEAL: 22,             // RFC 4121 per-message tokens
   GSS_ACCEPTOR_SIGN: 23,
   GSS_INITIATOR_SEAL: 24,
-  GSS_INITIATOR_SIGN: 25,
-  // RFC 6560 and RFC 6113 (FAST), and RFC 7751's AD-CAMMAC. MIT's private
-  // number for its PA-FX-COOKIE (513) is not here: a cookie is opaque to a
-  // client, which only echoes it.
-  PA_OTP_REQUEST: 45,                // PA-OTP-REQUEST encData, the armor key
-  FAST_REQ_CHKSUM: 50,               // KrbFastArmoredReq req-checksum
-  FAST_ENC: 51,                      // KrbFastArmoredReq enc-fast-req
-  FAST_REP: 52,                      // KrbFastArmoredRep enc-fast-rep
-  FAST_FINISHED: 53,                 // KrbFastFinished ticket-checksum
-  ENC_CHALLENGE_CLIENT: 54,          // PA-ENCRYPTED-CHALLENGE, client's
-  ENC_CHALLENGE_KDC: 55,             // PA-ENCRYPTED-CHALLENGE, the KDC's
-  CAMMAC: 64                         // AD-CAMMAC verifier MACs
+  GSS_INITIATOR_SIGN: 25
 };
+// FAST's, OTP's and AD-CAMMAC's usages (45, 50-55, 64) are in krb5_fast.js's
+// KEY_USAGE, not here: tests/krb5_codec_sync.js holds this table equal to
+// iya-sts's copy of the codec, whose FAST lives in a module of its own.
 
 // ---------------------------------------------------------------------------
 // The AES families.

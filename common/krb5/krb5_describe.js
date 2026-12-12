@@ -1091,7 +1091,7 @@ async function describeOtpRequest(bytes, keys) {
   if (req.time) {
     rows.push(row("otp-time", timeOf(req.time), null, "otp-time"));
   }
-  var attempt = await tryDecrypt(req.encData, kcrypto.KEY_USAGE.PA_OTP_REQUEST,
+  var attempt = await tryDecrypt(req.encData, kfast.KEY_USAGE.PA_OTP_REQUEST,
       keys, "Supply the FAST armor key to read the nonce inside.");
   if (attempt.ok) {
     try {
@@ -1142,9 +1142,9 @@ async function describeInnerPadata(list, keys, problems) {
     rows.push(row(pa.typeName + " (" + pa.type + ")",
         prim.toBytes(pa.value).length + " bytes"));
     try {
-      if (pa.type === msgs.PA_TYPE.OTP_CHALLENGE) {
+      if (pa.type === kfast.PA_TYPE.OTP_CHALLENGE) {
         sections.push(describeOtpChallenge(pa.value));
-      } else if (pa.type === msgs.PA_TYPE.OTP_REQUEST) {
+      } else if (pa.type === kfast.PA_TYPE.OTP_REQUEST) {
         sections.push(await describeOtpRequest(pa.value, keys));
       } else if (pa.type === msgs.PA_TYPE.FX_COOKIE) {
         sections.push(describeCookie(pa));
@@ -1226,7 +1226,7 @@ async function describeFastRequest(pa, outerBody, keys, problems) {
           e.message);
     }
   }
-  var attempt = await tryDecrypt(fr.encFastReq, kcrypto.KEY_USAGE.FAST_ENC,
+  var attempt = await tryDecrypt(fr.encFastReq, kfast.KEY_USAGE.FAST_ENC,
       keys, "Supply the FAST armor key to open the KrbFastReq.");
   if (!attempt.ok) {
     section.rows.push(decryptionRow(attempt, "the FAST armor key"));
@@ -1240,7 +1240,7 @@ async function describeFastRequest(pa, outerBody, keys, problems) {
       var profile = kcrypto.etypeById(armorKey.etype);
       ok = fr.reqChecksum.type === profile.checksumType &&
           await profile.verifyChecksum(armorKey.key,
-              kcrypto.KEY_USAGE.FAST_REQ_CHKSUM, outerBody.raw,
+              kfast.KEY_USAGE.FAST_REQ_CHKSUM, outerBody.raw,
               fr.reqChecksum.checksum);
     } catch (e) {
       log.debug("Caught in describeFastRequest(): " + ((e && e.message) || e));
@@ -1302,7 +1302,7 @@ async function describeFastResponse(padata, keys, problems, ticket) {
         "fast-enc-fast-rep")],
     sections: []
   };
-  var attempt = await tryDecrypt(sealed, kcrypto.KEY_USAGE.FAST_REP, keys,
+  var attempt = await tryDecrypt(sealed, kfast.KEY_USAGE.FAST_REP, keys,
       "Supply the FAST armor key to open the KrbFastResponse.");
   if (!attempt.ok) {
     section.rows.push(decryptionRow(attempt, "the FAST armor key"));
@@ -1349,7 +1349,7 @@ async function describeFastResponse(padata, keys, problems, ticket) {
         var profile = kcrypto.etypeById(attempt.usedKey.etype);
         ok = fin.ticketChecksum.type === profile.checksumType &&
             await profile.verifyChecksum(attempt.usedKey.key,
-                kcrypto.KEY_USAGE.FAST_FINISHED, msgs.encTicket(ticket),
+                kfast.KEY_USAGE.FAST_FINISHED, msgs.encTicket(ticket),
                 fin.ticketChecksum.checksum);
       } catch (e) {
         log.debug("Caught in describeFastResponse(): " +

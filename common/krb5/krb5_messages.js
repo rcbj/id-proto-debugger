@@ -126,22 +126,32 @@ var PA_TYPE = {
   PAC_REQUEST: 128,          // MS-KILE
   FOR_USER: 129,             // MS-SFU, S4U2Self
   FX_COOKIE: 133,            // RFC 6113 FAST
-  AUTHENTICATION_SET: 134,
-  AUTH_SET_SELECTED: 135,
   FX_FAST: 136,
   FX_ERROR: 137,
   ENCRYPTED_CHALLENGE: 138,
-  OTP_CHALLENGE: 141,        // RFC 6560 OTP pre-authentication
-  OTP_REQUEST: 142,
-  OTP_PIN_CHANGE: 144,
-  REQ_ENC_PA_REP: 149,       // RFC 6806 section 11
   S4U_X509_USER: 130,
   PAC_OPTIONS: 167           // MS-SFU, resource-based constrained delegation
+};
+
+// The NAMES of FAST's and OTP's padata (RFC 6113, RFC 6560, RFC 6806), so a
+// pane says OTP_CHALLENGE rather than PA-141. They are names only: the
+// numbers a client sends are krb5_fast.js's PA_TYPE, because
+// tests/krb5_codec_sync.js holds PA_TYPE above equal to iya-sts's copy.
+var PA_TYPE_NAMES_FAST = {
+  134: "AUTHENTICATION_SET",
+  135: "AUTH_SET_SELECTED",
+  141: "OTP_CHALLENGE",
+  142: "OTP_REQUEST",
+  144: "OTP_PIN_CHANGE",
+  149: "REQ_ENC_PA_REP"
 };
 
 var PA_TYPE_NAMES = (function () {
   var out = {};
   Object.keys(PA_TYPE).forEach(function (k) { out[PA_TYPE[k]] = k; });
+  Object.keys(PA_TYPE_NAMES_FAST).forEach(function (n) {
+    out[n] = PA_TYPE_NAMES_FAST[n];
+  });
   return out;
 })();
 
