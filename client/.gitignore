@@ -33,6 +33,7 @@ src/krb5_asn1.js
 src/krb5_client.js
 src/krb5_crypto.js
 src/krb5_describe.js
+src/krb5_fast.js
 src/krb5_field_names.js
 src/krb5_gss.js
 src/krb5_keytab.js

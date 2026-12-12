@@ -126,9 +126,15 @@ var PA_TYPE = {
   PAC_REQUEST: 128,          // MS-KILE
   FOR_USER: 129,             // MS-SFU, S4U2Self
   FX_COOKIE: 133,            // RFC 6113 FAST
+  AUTHENTICATION_SET: 134,
+  AUTH_SET_SELECTED: 135,
   FX_FAST: 136,
   FX_ERROR: 137,
   ENCRYPTED_CHALLENGE: 138,
+  OTP_CHALLENGE: 141,        // RFC 6560 OTP pre-authentication
+  OTP_REQUEST: 142,
+  OTP_PIN_CHANGE: 144,
+  REQ_ENC_PA_REP: 149,       // RFC 6806 section 11
   S4U_X509_USER: 130,
   PAC_OPTIONS: 167           // MS-SFU, resource-based constrained delegation
 };
@@ -279,8 +285,25 @@ var ERROR_CODE = {
   71: ["KDC_ERR_PATH_NOT_ACCEPTED", "The KDC will not accept the transited " +
       "path"],
   76: ["KDC_ERR_PREAUTH_EXPIRED", "The pre-authentication data has expired"],
-  93: ["KDC_ERR_MORE_PREAUTH_DATA_REQUIRED", "More pre-authentication is " +
-      "required (FAST)"]
+  // RFC 6113 section 6.1. 93 was listed here as MORE_PREAUTH_DATA_REQUIRED
+  // until FAST arrived on the AS page; that is 91, and 93 is the refusal of
+  // a critical FastOptions bit.
+  90: ["KDC_ERR_PREAUTH_EXPIRED", "The pre-authentication state (a FAST " +
+      "cookie, an OTP challenge) has expired — start the exchange again"],
+  91: ["KDC_ERR_MORE_PREAUTH_DATA_REQUIRED", "More pre-authentication is " +
+      "required (FAST): the methods it wants are inside the armored reply"],
+  92: ["KDC_ERR_PREAUTH_BAD_AUTHENTICATION_SET", "The authentication set " +
+      "chosen is not one the KDC offered (FAST)"],
+  93: ["KDC_ERR_UNKNOWN_CRITICAL_FAST_OPTIONS", "A critical FastOptions bit " +
+      "(0 to 15) was set that this KDC does not implement"],
+  // RFC 6560 section 2.3.
+  94: ["KDC_ERR_INVALID_HASH_ALG", "OTP: the hash algorithm is not one the " +
+      "KDC accepts"],
+  95: ["KDC_ERR_INVALID_ITERATION_COUNT", "OTP: the iteration count is not " +
+      "one the KDC accepts"],
+  96: ["KDC_ERR_PIN_EXPIRED", "OTP: the PIN has expired and must be changed"],
+  97: ["KDC_ERR_PIN_REQUIRED", "OTP: a PIN is required with the code — on " +
+      "iya-sts the PIN is the account's password"]
 };
 
 function describeError(code) {

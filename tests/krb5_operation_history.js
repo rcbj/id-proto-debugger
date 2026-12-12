@@ -55,9 +55,11 @@ const PUBLIC_DIR = path.join(__dirname, "..", "client", "public");
 // instead of shrinking the thing being checked to nothing.
 const PAGES = [
   {
+    // Step 3, FAST armor and OTP, has a status line of its own: its
+    // exchanges are a separate column of controls below the two steps.
     bundle: "kerberos.js",
     page: "kerberos.html",
-    statusIds: ["krb_as_status"]
+    statusIds: ["krb_as_status", "krb_fast_status"]
   },
   {
     bundle: "kerberos_tgs.js",

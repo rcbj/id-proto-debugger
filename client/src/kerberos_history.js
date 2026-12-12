@@ -85,6 +85,10 @@ var OPS = {
   // kinit -k: a service's own TGT from its keytab, on the delegation page
   // (#670).
   AS_KEYTAB: "AS-REQ (PA-ENC-TIMESTAMP, keytab key)",
+  // FAST armor and OTP on the AS page (RFC 6113, RFC 6560): the armor TGT is
+  // AS_KEYTAB; these are the two armored requests that follow it.
+  AS_FAST_PROBE: "AS-REQ (FAST armor, asking for the methods)",
+  AS_FAST_OTP: "AS-REQ (FAST armor, PA-OTP-REQUEST)",
   TGS: "TGS-REQ (service ticket)",
   AP: "AP-REQ (presented to a service)",
   // The two halves of a SPNEGO handshake, logged separately because they are

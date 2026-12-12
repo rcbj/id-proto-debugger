@@ -150,6 +150,10 @@ mock KDC.</p>
       <input type="password" id="krb_password" class="krb-field" autocomplete="off">
     </div>
     <div class="krb-keys">
+      <div class="tooltip"><label for="krb_otp_code">Authenticator code</label><span class="tooltiptext">The current code from the authenticator app. It goes in otp-value, inside the armor; the Password beside it goes with it as otp-pin. Used by step 3's FAST and OTP exchange, never by this step's PA-ENC-TIMESTAMP. A code is spent once: wait for the next one between attempts.</span></div>
+      <input type="text" id="krb_otp_code" class="krb-field" inputmode="numeric" autocomplete="one-time-code" spellcheck="false">
+    </div>
+    <div class="krb-keys">
       <div class="tooltip"><label for="krb_preauth_etype">Encryption type</label><span class="tooltiptext">Which encryption type to derive the pre-authentication key with. It must be one the KDC offered in PA-ETYPE-INFO2, or the timestamp will not decrypt.</span></div>
       <select id="krb_preauth_etype" class="krb-field"></select>
     </div>
@@ -176,6 +180,50 @@ mock KDC.</p>
   <div id="krb_as_status" class="krb-status"></div>
 </fieldset>
 </div>
+</div>
+
+<!-- Step 3 is BELOW the two steps rather than beside them: the two step
+     buttons are what tests/kerberos_page_density.js holds inside 640px at
+     1366x768. The authenticator code it sends is in step 2, beside the
+     Password that goes with it as the OTP PIN. -->
+<div class="dbg-pane" id="pane_step3" data-section="fast-otp">
+  <legend class="dbg-legend" id="step3_expand_button">Step 3 &mdash; FAST armor and a second factor (RFC 6113, RFC 6560)</legend>
+  <fieldset name="step3_fieldset" id="step3_fieldset" style="display: block;">
+  <p class="krb-note">For a KDC that refuses a password alone to anyone holding a second
+  factor (<code>KDC_ERR_POLICY</code>): the code travels in <code>PA-OTP-REQUEST</code>, which
+  only exists inside a FAST tunnel, and the tunnel is <strong>armored</strong> with a TGT a host or
+  service got from its own keytab.</p>
+  <div class="krb-grid">
+    <div class="krb-keys">
+      <div class="tooltip"><label for="krb_fast_keytab">Armor keytab</label><span class="tooltiptext">A host or service keytab. Read here, in the browser, and kept in this page's memory only: never stored, never sent. Its key gets the armor TGT, exactly as kinit -k does.</span></div>
+      <input type="file" id="krb_fast_keytab" class="krb-field">
+    </div>
+    <div class="krb-keys">
+      <div class="tooltip"><label for="krb_fast_armor_principal">Armor principal</label><span class="tooltiptext">Which principal in the keytab gets the armor TGT. Any account the KDC will issue a TGT to will do; the armor proves nothing about the user.</span></div>
+      <select id="krb_fast_armor_principal" class="krb-field"></select>
+    </div>
+  </div>
+  <input type="button" id="krb_fast_armor_button" class="btn2" value="Get the armor TGT (kinit -k)" disabled="disabled">
+  <input type="button" id="krb_fast_probe_button" class="btn2" value="Send armored AS-REQ (ask for the challenge)" disabled="disabled">
+  <input type="button" id="krb_fast_otp_button" class="btn2" value="Send armored AS-REQ with the code" disabled="disabled">
+  <div id="krb_fast_armor_status" class="krb-status"></div>
+  <div id="krb_fast_status" class="krb-status"></div>
+  <details class="krb-more">
+    <summary>What the armor does, and which key opens the reply</summary>
+    <p class="krb-note">The armor key is <code>KRB-FX-CF2(subkey, armor TGT session key,
+    "subkeyarmor", "ticketarmor")</code>, made fresh for every request from a subkey in the armor
+    AP-REQ. The real padata &mdash; the cookie, the code, the PIN &mdash; is sealed under it in a
+    <code>KrbFastReq</code> (key usage 51), and the KDC's answer comes back in a
+    <code>KrbFastResponse</code> (key usage 52). An OTP exchange makes the <strong>armor key</strong>
+    the reply key, and the KDC strengthens it: the AS-REP opens under
+    <code>KRB-FX-CF2(strengthen-key, armor key, "strengthenkey", "replykey")</code>, and only after its
+    <code>KrbFastFinished</code> checksum over the ticket verifies is the TGT stored.</p>
+    <p class="krb-note">The TGT this produces carries the <code>otp</code> authentication indicator
+    (RFC 8129, in an AD-CAMMAC), but under the krbtgt key, so it cannot be shown here. It is copied
+    into every service ticket the TGT buys: get one on the TGS page and open it with that service's
+    keytab on the delegation page.</p>
+  </details>
+</fieldset>
 </div>
 
 <div class="dbg-pane" id="pane_sent">
