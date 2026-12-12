@@ -2339,6 +2339,18 @@ function buildJobs() {
     env: {},
   });
 
+  // The delegation page's multi-hop chain, the protocol half (#670): a
+  // service's own TGT from its keytab (kinit -k) against a KDC written in the
+  // test, an S4U2Proxy result presented byte for byte as the next hop's
+  // evidence, and S4U_DELEGATION_INFO rendered with the stable data-field
+  // names a recorder points at (s4u-target, s4u-transited-0 oldest first,
+  // pac-user, pac-requestor-sid). Node only, never skipped.
+  jobs.push({
+    name: "Kerberos delegation chain (kinit -k, chained S4U2Proxy evidence, S4U_DELEGATION_INFO fields)",
+    script: "krb5_delegation_chain.js",
+    env: {},
+  });
+
   // The Kerberos Decoder PAGE (client/public/kerberos_decoder.html). The content
   // it shows is already covered without a browser by krb5_describe_output.js, so
   // this job covers only what needs one:

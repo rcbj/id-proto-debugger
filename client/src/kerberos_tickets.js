@@ -95,8 +95,15 @@ var config = {
   slots: [],
   onActivate: null,
   onSelect: null,
+  onUseAsEvidence: null,
   readOnly: false
 };
+
+// A service ticket — the user's own, or one S4U2Proxy produced — is the
+// EVIDENCE the next hop of a constrained-delegation chain presents (#670). The
+// delegation page offers that on these rows; no other page does, because no
+// other page spends evidence.
+var EVIDENCE_KINDS = ["service", "delegated"];
 
 function canActivate(kind) {
   log.debug("Entering canActivate(). kind=" + kind);
@@ -217,6 +224,8 @@ function actionCell(entry, index, kind, heldIn) {
   if (canActivate(kind)) {
     var button = make("button", "btn2 krb-history-activate", "Make active");
     button.setAttribute("type", "button");
+    button.setAttribute("data-action", "make-active");
+    button.setAttribute("data-history-index", String(index));
     button.addEventListener("click", (function (at) {
       return function () {
         onActivateTicket(at);
@@ -225,6 +234,24 @@ function actionCell(entry, index, kind, heldIn) {
     })(index));
     actions.appendChild(button);
     log.debug("Leaving actionCell(). Activatable.");
+    return actions;
+  }
+
+  if (config.onUseAsEvidence && EVIDENCE_KINDS.indexOf(kind) !== -1) {
+    var use = make("button", "btn2 krb-history-evidence", "Use as evidence");
+    use.setAttribute("type", "button");
+    use.setAttribute("data-action", "use-as-evidence");
+    use.setAttribute("data-history-index", String(index));
+    use.setAttribute("title", "Put this ticket in the evidence slot, so the " +
+        "service it is FOR can present it in its next S4U2Proxy request.");
+    use.addEventListener("click", (function (at) {
+      return function () {
+        config.onUseAsEvidence(at);
+        return false;
+      };
+    })(index));
+    actions.appendChild(use);
+    log.debug("Leaving actionCell(). Usable as evidence.");
     return actions;
   }
 
@@ -480,6 +507,7 @@ function mount(options) {
     slots: opts.readOnly ? [] : known,
     onActivate: opts.onActivate || null,
     onSelect: opts.onSelect || null,
+    onUseAsEvidence: opts.readOnly ? null : (opts.onUseAsEvidence || null),
     readOnly: !!opts.readOnly
   };
 
