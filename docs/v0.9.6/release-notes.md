@@ -14,6 +14,19 @@ release is numbered, built and published is
 
 In development. Changes are described here as they land.
 
+### WS-Trust: chaining OnBehalfOf and ActAs, and the delegation in Token Details
+
+The WS-Trust response page has **Use as next OnBehalfOf** and **Use as
+next ActAs**: the issued token goes, byte for byte, into the next
+request's element, that box ticked and the other cleared (a bare JWT in
+iya-sts's `wsse:BinarySecurityToken`; ActAs sets WS-Trust 1.4), and the
+next AppliesTo and credential are left to set. **Token Details** gains a
+**Delegation** section — SAML 2.0's Condition for Delegation Restriction
+oldest first, the SAML 1.1 `delegates` attribute iya-sts writes, and a
+JWT's nested `act` — with `ProxyRestriction` and `OneTimeUse`, and every
+field carries a `data-field` or `data-claim` hook. No new stored key.
+[WS-Trust reference](wstrust/reference.md#token-details-and-its-hooks).
+
 ### LDAP: sessions, client certificates and SASL EXTERNAL
 
 The LDAP page has a **session mode**: *Connect + Bind* opens one connection
