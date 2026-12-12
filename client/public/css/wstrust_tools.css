@@ -147,11 +147,30 @@ textarea.wst-map,
 }
 
 /* The response page's Protection Checks table (saml-table supplies the
-   borders): the expression column wraps rather than widening the page. */
+   borders). Every column wraps rather than widening the page: an XPath
+   expression is one long word, bootstrap's code is white-space: nowrap,
+   and a fieldset is never narrower than its content (min-width:
+   min-content), so before this the pane was wider than the window and the
+   page scrolled sideways, taking the token's Validate Signature button
+   off its left edge. */
+#pane_protection_checks {
+  min-width: 0;
+}
 .wst-protection-table {
   width: 100%;
-  table-layout: auto;
+  table-layout: fixed;
+}
+.wst-protection-table th:nth-child(1) { width: 40%; }
+.wst-protection-table th:nth-child(2),
+.wst-protection-table th:nth-child(3) { width: 24%; }
+.wst-protection-table th:nth-child(4) { width: 12%; }
+.wst-protection-table td {
+  overflow-wrap: anywhere;
   word-break: break-word;
+}
+.wst-protection-table code {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* What the XPath builder last added to a field, under that field: the
