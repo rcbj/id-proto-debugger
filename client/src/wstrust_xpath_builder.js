@@ -308,7 +308,19 @@ function addToField() {
     log.debug("Leaving addToField(). Refused.");
     return false;
   }
-  say((message && message.text) || 'Added.');
+  // As the iya-sts console's builder does: once the list is in the field,
+  // the dialog closes and the field says what was added (its own status
+  // line, wst_xpath_added_<field>), so the page is not left under a modal
+  // the reader has no more use for.
+  var text = (message && message.text) || 'Added.';
+  say(text);
+  var field = state.field;
+  close();
+  var added = byId('wst_xpath_added_' + field);
+  if (added) {
+    added.textContent = 'XPath builder: ' + text;
+    added.classList.remove('saml-hidden');
+  }
   log.debug("Leaving addToField().");
   return false;
 }

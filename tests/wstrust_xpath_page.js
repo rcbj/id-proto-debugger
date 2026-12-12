@@ -26,8 +26,8 @@
 //   9  Defaults unchanged, at page level: develop's page and this one, both
 //      untouched and both with signing and encryption on, build the same
 //      request modulo time, random ids, digests and ciphertext. Develop's
-//      page is read from git (the newer merge base with origin/develop or
-//      origin/master, or WSTRUST_DEVELOP_REF); where there is no git, the group says so and
+//      page is read from git (the parent of the commit that added
+//      client/src/wstrust_protection.js, or WSTRUST_DEVELOP_REF); where there is no git, the group says so and
 //      wstrust_xpath_maps.js's group 9 stands for it.
 // ---------------------------------------------------------------------------
 
@@ -834,7 +834,26 @@ function groupBuilder() {
   check("7 ...and the request now signs wsa:To too",
         same(referenceUris(built(page)), ["#_body", "#_timestamp", "#_to"]),
         referenceUris(built(page)).join());
-  // The request just built, and the last response.
+  // As the iya-sts console's builder does, Add to field closes the dialog
+  // and the field's own status line says what was added.
+  const addedNote = byId(page, "wst_xpath_added_wst_sign_request_elements");
+  check("7 add to field closes the dialog",
+        !dialog.classList.contains("wst-xpath-open") &&
+        dialog.getAttribute("aria-hidden") === "true");
+  check("7 ...and the field says what was added",
+        !addedNote.classList.contains("saml-hidden") &&
+        /XPath builder: 1 expression\(s\) added/.test(addedNote.textContent),
+        addedNote.textContent);
+  check("7 every target field has its status line",
+        ["wst_sign_request_elements", "wst_encrypt_request_elements",
+         "wst_expect_sign_response_elements",
+         "wst_expect_encrypt_response_elements",
+         "wst_expect_recipient_xpath"].every(function (f) {
+          return !!byId(page, "wst_xpath_added_" + f);
+        }));
+  // The request just built, and the last response: the dialog reopened.
+  click(page, "wst_xpath_open_wst_sign_request_elements");
+  check("7 it opens again", dialog.classList.contains("wst-xpath-open"));
   click(page, "wst_xpath_use_request");
   check("7 \"use the request just built\" puts it in the sample and " +
         "draws it", byId(page, "wst_xpath_sample").value ===
@@ -867,12 +886,17 @@ function groupBuilder() {
   check("7 two expressions are refused for the recipient",
         byId(page, "wst_expect_recipient_xpath").value === "" &&
         /exactly one/.test(byId(page, "wst_xpath_status").textContent));
+  check("7 a refused add leaves the dialog open",
+        dialog.classList.contains("wst-xpath-open"));
   click(page, "wst_xpath_list_remove_1");
   click(page, "wst_xpath_add");
   check("7 one expression is the recipient",
         byId(page, "wst_expect_recipient_xpath").value === wp.BODY &&
         page.window.localStorage.getItem(
           "wstrust_wst_expect_recipient_xpath") === wp.BODY);
+  check("7 ...and the dialog closed on it",
+        !dialog.classList.contains("wst-xpath-open"));
+  click(page, "wst_xpath_open_wst_expect_recipient_xpath");
   click(page, "wst_xpath_close");
   check("7 Close closes it", !dialog.classList.contains("wst-xpath-open"));
   // Each map's opener fills that map and moves its switch.
@@ -1048,30 +1072,17 @@ function developFiles() {
   };
   try {
     if (!ref) {
-      // The newer of the merge bases with origin/develop and origin/master:
-      // a master twin of this change branches from master, whose merge base
-      // with develop can predate controls the page already had.
-      let newest = 0;
-      ["origin/develop", "origin/master"].forEach(function (branch) {
-        let base = "";
-        try {
-          base = git(["merge-base", "HEAD", branch]).trim();
-        } catch (e) {
-          log.debug("Caught in developFiles(): " + branch + ": " +
-                    e.message);
-          return;
-        }
-        const when = Number(git(["show", "-s", "--format=%ct", base])
-          .trim());
-        if (when > newest) {
-          newest = when;
-          ref = base;
-        }
-      });
-      if (!ref) {
-        throw new Error("no merge base with origin/develop or " +
-                        "origin/master");
+      // The page as it was before the XPath maps: the parent of the commit
+      // that added client/src/wstrust_protection.js. A merge base is wrong
+      // once the maps are on develop or master, where it is the page
+      // itself (and its legacy keys are gone).
+      const added = git(["log", "--diff-filter=A", "--format=%H", "--",
+                         "client/src/wstrust_protection.js"]).trim()
+        .split("\n").filter(Boolean).pop();
+      if (!added) {
+        throw new Error("no commit adds client/src/wstrust_protection.js");
       }
+      ref = git(["rev-parse", added + "^"]).trim();
     }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wst-develop-"));
     const html = path.join(dir, "wstrust_tools.html");

@@ -231,6 +231,7 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <textarea class="stored wst-map" rows="4" id="wst_sign_request_elements" name="wst_sign_request_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_sign_request_elements');">/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body
 /soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp | /soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp</textarea>
           </div>
+          <div class="saml-note wst-xpath-added saml-hidden" id="wst_xpath_added_wst_sign_request_elements" role="status" aria-live="polite"></div>
           <div class="saml-note saml-bad saml-hidden" id="wst_sign_request_elements_problems"></div>
           <div class="saml-field">
             <label for="wst_sig_alg" title="XML Signature algorithm (SignatureMethod). The key pair has to be its kind: RSA for the RSA methods, EC (P-256, P-384, P-521) for ECDSA, Ed25519 or Ed448 for EdDSA, ML-DSA or SLH-DSA for the post-quantum methods. Generate Keys makes a pair of the selected kind.">Signature Algorithm</label>
@@ -331,6 +332,7 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <label class="saml-has-copy" for="wst_encrypt_request_elements" title="Every element these expressions select is encrypted, deepest first: soap:Body itself as its content, a header block as a wsse11:EncryptedHeader, anything else as the Encrypted Type menu says. A map that selects nothing at all is refused. One XPath expression per line, in the iya-sts subset: /, //, *, a name, prefix:local, |, and predicates local-name()=&#x27;…&#x27;, namespace-uri()=&#x27;…&#x27; and @attr joined by &#x27;and&#x27;, any of them inside one not(…). Prefixes are fixed: soap, soap11, soap12, wsse, wsse11, wsu, wst, wst14, wst2005, wst2004, wsa, wsa2004, saml, saml11, ds, xenc, wsp.">Encryption map (what is encrypted) <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_encrypt_request_elements" data-xpath-target="wst_encrypt_request_elements" title="Open the XPath builder for this map.">XPath builder…</button></label>
             <textarea class="stored wst-map" rows="4" id="wst_encrypt_request_elements" name="wst_encrypt_request_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_encrypt_request_elements');">/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*</textarea>
           </div>
+          <div class="saml-note wst-xpath-added saml-hidden" id="wst_xpath_added_wst_encrypt_request_elements" role="status" aria-live="polite"></div>
           <div class="saml-note saml-bad saml-hidden" id="wst_encrypt_request_elements_problems"></div>
           <div class="saml-field">
             <label for="wst_enc_c14n" title="How the target is serialized to octets before encryption.">Canonicalization</label>
@@ -401,6 +403,7 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <textarea class="stored wst-map" rows="4" id="wst_expect_sign_response_elements" name="wst_expect_sign_response_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_expect_sign_response_elements');">/soap11:Envelope/soap11:Body | /soap12:Envelope/soap12:Body
 /soap11:Envelope/soap11:Header/wsse:Security/wsu:Timestamp | /soap12:Envelope/soap12:Header/wsse:Security/wsu:Timestamp</textarea>
           </div>
+          <div class="saml-note wst-xpath-added saml-hidden" id="wst_xpath_added_wst_expect_sign_response_elements" role="status" aria-live="polite"></div>
           <div class="saml-note saml-bad saml-hidden" id="wst_expect_sign_response_elements_problems"></div>
           <div class="saml-field">
             <label for="wst_expect_protection_order" title="iya-sts: wstrustResponseProtectionOrder. Checked only when both signing and encryption are expected.">Protection order</label>
@@ -426,6 +429,7 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <label class="saml-has-copy" for="wst_expect_encrypt_response_elements" title="Each element these expressions select in the decrypted answer must have arrived encrypted (iya-sts: wstrustEncryptResponseElements). The Signature box is iya-sts&#x27;s wstrustEncryptSignature. One XPath expression per line, in the iya-sts subset: /, //, *, a name, prefix:local, |, and predicates local-name()=&#x27;…&#x27;, namespace-uri()=&#x27;…&#x27; and @attr joined by &#x27;and&#x27;, any of them inside one not(…). Prefixes are fixed: soap, soap11, soap12, wsse, wsse11, wsu, wst, wst14, wst2005, wst2004, wsa, wsa2004, saml, saml11, ds, xenc, wsp.">Expected encryption map <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_expect_encrypt_response_elements" data-xpath-target="wst_expect_encrypt_response_elements" title="Open the XPath builder for this map.">XPath builder…</button></label>
             <textarea class="stored wst-map" rows="4" id="wst_expect_encrypt_response_elements" name="wst_expect_encrypt_response_elements" spellcheck="false" oninput="return wstrust_tools.onMapInput('wst_expect_encrypt_response_elements');">/soap11:Envelope/soap11:Body/* | /soap12:Envelope/soap12:Body/*</textarea>
           </div>
+          <div class="saml-note wst-xpath-added saml-hidden" id="wst_xpath_added_wst_expect_encrypt_response_elements" role="status" aria-live="polite"></div>
           <div class="saml-note saml-bad saml-hidden" id="wst_expect_encrypt_response_elements_problems"></div>
           <div class="saml-field saml-check">
             <input class="stored" type="checkbox" id="wst_expect_accept_unnamed_encrypted" name="wst_expect_accept_unnamed_encrypted" />
@@ -461,6 +465,7 @@ http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname</textarea>
             <label class="saml-has-copy" for="wst_expect_recipient_xpath" title="iya-sts: wstrustResponseRecipientXPath. ONE expression selecting, in the request, the ds:X509Certificate or #X509v3 BinarySecurityToken the answer should be encrypted to.">Recipient expression <button type="button" class="saml-copy wst-xpath-open-btn" id="wst_xpath_open_wst_expect_recipient_xpath" data-xpath-target="wst_expect_recipient_xpath" title="Open the XPath builder for the recipient expression.">XPath builder…</button></label>
             <input class="stored" type="text" id="wst_expect_recipient_xpath" name="wst_expect_recipient_xpath" spellcheck="false" placeholder="(empty: the signing certificate)" />
           </div>
+          <div class="saml-note wst-xpath-added saml-hidden" id="wst_xpath_added_wst_expect_recipient_xpath" role="status" aria-live="polite"></div>
         </div>
       </div>
 
