@@ -288,6 +288,11 @@ async function onKeytabFiles() {
   if (lastDelegated) {
     await renderDelegationTrail(lastDelegated.read, lastDelegated.target);
   }
+  // An evidence ticket chosen before its service's keytab was loaded is
+  // opened now.
+  if (evidence && loaded.length) {
+    renderHeld();
+  }
   log.debug("Leaving onKeytabFiles(). loaded=" + loaded.length);
   return loaded.length > 0;
 }
@@ -680,12 +685,40 @@ function renderHeld() {
                 "means that flag is " +
             "missing on the service account. Resource-based delegation would " +
                 "not need it."));
+      renderEvidenceInside(evidenceHost, held);
     }
   }
   panes.disable("krb_s4u2proxy_button", !tgt || !evidence);
   renderServices();
   renderEvidenceChoices();
   log.debug("Leaving renderHeld(). tgt=" + !!tgt + ", evidence=" + !!evidence);
+}
+
+// ---------------------------------------------------------------------------
+// The evidence ticket opened with a loaded keytab, under its summary: the
+// cname, the flags, the PAC and the RFC 8129 authentication indicators a
+// service would read. A user's ticket bought with a TGT from the AS page's
+// FAST and OTP step carries "otp" here (authentication-indicator-0). Nothing
+// is drawn without a key that opens it: the summary above already says what
+// the cache knows.
+// ---------------------------------------------------------------------------
+function renderEvidenceInside(host, held) {
+  log.debug("Entering renderEvidenceInside().");
+  var keys = allKeytabKeys();
+  if (!held || !held.ticket || !keys.length) {
+    log.debug("Leaving renderEvidenceInside(). No ticket or no key.");
+    return;
+  }
+  describer.describeDelegatedTicket(panes.b64ToBytes(held.ticket), keys)
+    .then(function (summary) {
+      if (summary.opened && el("krb_evidence_pane") === host) {
+        panes.renderSection(host, summary.section, 0);
+      }
+    }, function (e) {
+      log.debug("Caught in renderEvidenceInside(): " +
+          ((e && e.message) || e));
+    });
+  log.debug("Leaving renderEvidenceInside(). Describing.");
 }
 
 // ---------------------------------------------------------------------------

@@ -311,7 +311,18 @@ var KEY_USAGE = {
   GSS_ACCEPTOR_SEAL: 22,             // RFC 4121 per-message tokens
   GSS_ACCEPTOR_SIGN: 23,
   GSS_INITIATOR_SEAL: 24,
-  GSS_INITIATOR_SIGN: 25
+  GSS_INITIATOR_SIGN: 25,
+  // RFC 6560 and RFC 6113 (FAST), and RFC 7751's AD-CAMMAC. MIT's private
+  // number for its PA-FX-COOKIE (513) is not here: a cookie is opaque to a
+  // client, which only echoes it.
+  PA_OTP_REQUEST: 45,                // PA-OTP-REQUEST encData, the armor key
+  FAST_REQ_CHKSUM: 50,               // KrbFastArmoredReq req-checksum
+  FAST_ENC: 51,                      // KrbFastArmoredReq enc-fast-req
+  FAST_REP: 52,                      // KrbFastArmoredRep enc-fast-rep
+  FAST_FINISHED: 53,                 // KrbFastFinished ticket-checksum
+  ENC_CHALLENGE_CLIENT: 54,          // PA-ENCRYPTED-CHALLENGE, client's
+  ENC_CHALLENGE_KDC: 55,             // PA-ENCRYPTED-CHALLENGE, the KDC's
+  CAMMAC: 64                         // AD-CAMMAC verifier MACs
 };
 
 // ---------------------------------------------------------------------------
@@ -670,6 +681,107 @@ function etypeName(id) {
       "etype-" + id);
 }
 
+// ---------------------------------------------------------------------------
+// RFC 3961's pseudo-random function, RFC 6113's PRF+ and KRB-FX-CF2.
+//
+// FAST (RFC 6113) never uses a key the way it arrived: the ARMOR key is
+// KRB-FX-CF2 of an AP-REQ's subkey and its ticket's session key, an AS reply
+// key is STRENGTHENED by KRB-FX-CF2 of a random key the KDC sends and itself,
+// and the encrypted challenge's keys are KRB-FX-CF2 of the armor key and the
+// long-term key. KRB-FX-CF2 (section 5.1) is built on `pseudo-random()`, which
+// every enctype defines for itself:
+//
+//   * aes128/256-cts-hmac-sha1-96 (RFC 3962 section 4): SHA-1 of the input,
+//     truncated to one AES block, encrypted under DK(key, "prf") — the derived
+//     key over the n-folded constant "prf";
+//   * aes128-cts-hmac-sha256-128, aes256-cts-hmac-sha384-192 (RFC 8009
+//     section 5): KDF-HMAC-SHA2(key, "prf", input), 256 or 384 bits — the
+//     label and the input are SEPARATED by the 0x00 the KDF puts between label
+//     and context, and the length is the PRF's, not the key's;
+//   * arcfour-hmac-md5 (RFC 4757 section 3): HMAC-SHA1(key, input).
+//
+// THE ORACLE is external: MIT's t_prf.c vectors for the four AES types (RFC
+// 8009 appendix A carries the two SHA-2 ones) and MIT's t_cf2.expected for
+// KRB-FX-CF2 over all five, in tests/krb5_fast_otp.js. A FAST exchange with
+// this file at both ends would agree with any mistake made twice.
+// ---------------------------------------------------------------------------
+var PRF_BYTES = { 17: 16, 18: 16, 19: 32, 20: 48, 23: 20 };
+
+async function prf(etype, key, octets) {
+  log.debug("Entering prf(). etype=" + etype);
+  var profile = etypeById(etype);
+  var k = toBytes(key);
+  if (k.length !== profile.keyBytes) {
+    log.debug("Leaving prf(). Wrong key size.");
+    throw new Error("krb5: a " + profile.name + " key is " +
+        profile.keyBytes + " bytes, not " + k.length);
+  }
+  var input = toBytes(octets);
+  var out;
+  if (etype === 17 || etype === 18) {
+    var tmp = provider.digest("sha1", input).slice(0, 16);
+    var dk = await deriveRandom(k, prim.utf8("prf"), profile.keyBytes);
+    out = await cbcEncryptRaw(await importAesKey(dk), new Uint8Array(16), tmp);
+  } else if (etype === 19 || etype === 20) {
+    // kdfHmacSha2() has no context argument, so the KDF is written out:
+    // HMAC(key, 0x00000001 | "prf" | 0x00 | input | k), k the PRF's bits.
+    var bits = PRF_BYTES[etype] * 8;
+    var mac = await hmac(etype === 19 ? "SHA-256" : "SHA-384", k, concat([
+      new Uint8Array([0, 0, 0, 1]), prim.utf8("prf"), new Uint8Array([0]),
+      input,
+      new Uint8Array([(bits >>> 24) & 0xff, (bits >>> 16) & 0xff,
+        (bits >>> 8) & 0xff, bits & 0xff])
+    ]));
+    out = mac.slice(0, PRF_BYTES[etype]);
+  } else {
+    out = await hmac("SHA-1", k, input);
+  }
+  log.debug("Leaving prf().");
+  return out;
+}
+
+// RFC 6113 section 5.1: PRF+(key, s) = pseudo-random(key, 1 || s) ||
+// pseudo-random(key, 2 || s) || ..., the counter ONE octet, truncated.
+async function prfPlus(etype, key, info, outBytes) {
+  log.debug("Entering prfPlus(). etype=" + etype + " bytes=" + outBytes);
+  var parts = [];
+  var have = 0;
+  for (var counter = 1; have < outBytes; counter++) {
+    if (counter > 255) {
+      log.debug("Leaving prfPlus(). Out of counters.");
+      throw new Error("krb5: PRF+ ran out of one-octet counters");
+    }
+    var block = await prf(etype, key, concat([new Uint8Array([counter]),
+        toBytes(info)]));
+    parts.push(block);
+    have += block.length;
+  }
+  log.debug("Leaving prfPlus().");
+  return concat(parts).slice(0, outBytes);
+}
+
+// RFC 6113 section 5.1: KRB-FX-CF2(K1, K2, pepper1, pepper2) =
+// random-to-key(PRF+(K1, pepper1) XOR PRF+(K2, pepper2)), with K1's ENCTYPE
+// and K1's key size — which is why the order of the two keys matters: the
+// armor key takes the SUBKEY's enctype, not the ticket's. random-to-key is the
+// identity for every enctype here. Keys are `{ etype, key }`; the peppers are
+// strings (UTF-8) or bytes. Answers `{ etype, key }`.
+async function krbFxCf2(key1, key2, pepper1, pepper2) {
+  log.debug("Entering krbFxCf2(). etypes " + key1.etype + "/" + key2.etype);
+  var size = etypeById(key1.etype).keyBytes;
+  etypeById(key2.etype);
+  var p1 = typeof pepper1 === "string" ? prim.utf8(pepper1) : pepper1;
+  var p2 = typeof pepper2 === "string" ? prim.utf8(pepper2) : pepper2;
+  var a = await prfPlus(key1.etype, key1.key, p1, size);
+  var b = await prfPlus(key2.etype, key2.key, p2, size);
+  var out = new Uint8Array(size);
+  for (var i = 0; i < size; i++) {
+    out[i] = a[i] ^ b[i];
+  }
+  log.debug("Leaving krbFxCf2().");
+  return { etype: key1.etype, key: out };
+}
+
 // Preference order offered in an AS-REQ by default: the strongest first, with
 // the legacy one last so a KDC that supports anything better chooses it.
 var DEFAULT_ETYPE_PREFERENCE = [18, 17, 20, 19, 23];
@@ -695,5 +807,9 @@ module.exports = {
   hmac: hmac,
   pbkdf2: pbkdf2,
   randomBytes: randomBytes,
-  translateArcfourUsage: translateArcfourUsage
+  translateArcfourUsage: translateArcfourUsage,
+  PRF_BYTES: PRF_BYTES,
+  prf: prf,
+  prfPlus: prfPlus,
+  krbFxCf2: krbFxCf2
 };
