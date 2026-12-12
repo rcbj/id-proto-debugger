@@ -28,6 +28,8 @@ var xdPqc = require("./xmldsig_pqc");
 var certViewer = require("./cert_viewer");
 // The expected message protection, checked (wstrust_protection.js).
 var wp = require("./wstrust_protection");
+// The Token Details tab and the next hop's token (#669).
+var tokenDetails = require("./wstrust_token_details");
 var log = bunyan.createLogger({ name: 'wstrust_response',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -164,33 +166,6 @@ function extractToken(doc) {
   return null;
 }
 
-// base64url / base64 JWT segment decode.
-function b64urlDecode(s) {
-  log.debug("Entering b64urlDecode().");
-  s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
-  while (s.length % 4) s += '=';
-  try {
-    log.debug("Leaving b64urlDecode().");
-    return decodeURIComponent(escape(atob(s)));
-  } catch (e) {
-    try {
-      log.debug("Leaving b64urlDecode().");
-      return atob(s);
-    } catch (e2) {
-      // Not base64 either: there is nothing to show.
-      log.debug("Leaving b64urlDecode().");
-      return '';
-    }
-  }
-  log.debug("Leaving b64urlDecode().");
-}
-function looksLikeJwt(s) {
-  log.debug("Entering looksLikeJwt().");
-  log.debug("Leaving looksLikeJwt().");
-  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(String(s ||
-      '').trim());
-}
-
 function buildFieldsTable(doc, meta) {
   log.debug("Entering buildFieldsTable().");
   var container = el('wst_fields_table');
@@ -263,6 +238,10 @@ function buildFieldsTable(doc, meta) {
   log.debug("Leaving buildFieldsTable().");
 }
 
+// The Token Details tab: read by wstrust_token_details.js (#669), which puts
+// a data-field / data-claim hook on every field and draws the delegation
+// section. Only the signer certificate cell is this page's, because it opens
+// this page's certificate dialog.
 function buildTokenDetails(tokenEl) {
   log.debug("Entering buildTokenDetails().");
   var container = el('wst_token_details');
@@ -272,28 +251,18 @@ function buildTokenDetails(tokenEl) {
     return;
   }
 
-  var local = tokenEl.localName || '';
-
-  // SAML assertion → subject / conditions / attributes.
-  if (local === 'Assertion') {
-    var html =
-        '<table class="saml-table"><tr><th>Field</th><th>Value</th></tr>';
-    html += row('Assertion ID', esc(tokenEl.getAttribute('ID') ||
-                tokenEl.getAttribute('AssertionID') || ''));
-    html += row('IssueInstant', esc(tokenEl.getAttribute('IssueInstant') ||
-                ''));
-    html += row('Issuer', esc(firstText(tokenEl, 'Issuer')));
-
-    // Signer certificate from the assertion's <ds:Signature>
-    // (KeyInfo/X509Data).
-    tokenSignerCertB64 = '';
+  // Signer certificate from the assertion's <ds:Signature>
+  // (KeyInfo/X509Data).
+  tokenSignerCertB64 = '';
+  var certCell = null;
+  if ((tokenEl.localName || '') === 'Assertion') {
     var tokenSig = tags(tokenEl, 'Signature')[0];
     if (tokenSig) {
       var x509 = tags(tokenSig, 'X509Certificate')[0];
-      if (x509) tokenSignerCertB64 = (x509.textContent || '').replace(/\s+/g,
-          '');
+      if (x509) {
+        tokenSignerCertB64 = (x509.textContent || '').replace(/\s+/g, '');
+      }
     }
-    var certCell;
     if (tokenSignerCertB64) {
       certCell = '<a href="#" role="button" ' +
           'onclick="return wstrust_response.viewSignerCert();">View ' +
@@ -305,97 +274,68 @@ function buildTokenDetails(tokenEl) {
     } else {
       certCell = '<em>(not signed / no certificate)</em>';
     }
-    html += row('Signer Certificate', certCell);
-
-    var subj = tags(tokenEl, 'Subject')[0];
-    if (subj) {
-      var nameId = tags(subj, 'NameID')[0] || tags(subj, 'NameIdentifier')[0];
-      if (nameId) html += row('Subject NameID', esc((nameId.textContent ||
-          '').trim()));
-      // SubjectConfirmation (Method + any SubjectConfirmationData attributes).
-      var sc = tags(subj, 'SubjectConfirmation')[0];
-      if (sc) {
-        html += row('SubjectConfirmation Method',
-                    esc(sc.getAttribute('Method') || ''));
-        var scd = tags(sc, 'SubjectConfirmationData')[0];
-        if (scd) {
-          if (scd.getAttribute('Recipient')) html += row(
-              'SubjectConfirmation Recipient', esc(scd.getAttribute(
-              'Recipient')));
-          if (scd.getAttribute('NotOnOrAfter')) html += row(
-              'SubjectConfirmation NotOnOrAfter', esc(scd.getAttribute(
-              'NotOnOrAfter')));
-          if (scd.getAttribute('InResponseTo')) html += row(
-              'SubjectConfirmation InResponseTo', esc(scd.getAttribute(
-              'InResponseTo')));
-        }
-      }
-    }
-    var cond = tags(tokenEl, 'Conditions')[0];
-    if (cond) {
-      if (cond.getAttribute('NotBefore')) html += row('Conditions NotBefore',
-          esc(cond.getAttribute('NotBefore')));
-      if (cond.getAttribute('NotOnOrAfter')) html += row(
-          'Conditions NotOnOrAfter', esc(cond.getAttribute('NotOnOrAfter')));
-      // AudienceRestriction → one row per Audience.
-      var auds = tags(cond, 'Audience');
-      for (var ai =
-          0; ai < auds.length; ai++) html += row('AudienceRestriction Audience',
-          esc((auds[ai].textContent || '').trim()));
-    }
-    // AuthnStatement → AuthnContextClassRef (how the subject authenticated).
-    var accr = tags(tokenEl, 'AuthnContextClassRef')[0];
-    if (accr) html += row('AuthnContextClassRef', esc((accr.textContent ||
-        '').trim()));
-
-    var attrs = tags(tokenEl, 'Attribute');
-    for (var i = 0; i < attrs.length; i++) {
-      var a = attrs[i];
-      var vals = tags(a, 'AttributeValue'), vs = [];
-      for (var j = 0; j < vals.length; j++) vs.push(esc((vals[j].textContent ||
-           '').trim()));
-      html += row('Attribute: ' + esc(a.getAttribute('Name') ||
-                  a.getAttribute('AttributeName') || ''), vs.join('<br>'));
-    }
-    html += '</table>';
-    container.innerHTML = html;
-    log.debug("Leaving buildTokenDetails().");
-    return;
   }
-
-  // JWT (often carried in a wsse:BinarySecurityToken text node, or a raw
-  // string).
-  var raw = (tokenEl.textContent || '').trim();
-  if (looksLikeJwt(raw)) {
-    var parts = raw.split('.');
-    var hdr = b64urlDecode(parts[0]);
-    var pl = b64urlDecode(parts[1]);
-    var html2 =
-        '<table class="saml-table"><tr><th>Segment</th><th>Decoded</th></tr>';
-    html2 += row('Header', '<pre style="white-space:pre-wrap;margin:0;">' +
-                 esc(prettyJson(hdr)) + '</pre>');
-    html2 += row('Payload', '<pre style="white-space:pre-wrap;margin:0;">' +
-                 esc(prettyJson(pl)) + '</pre>');
-    html2 += '</table>';
-    container.innerHTML = html2;
-    log.debug("Leaving buildTokenDetails().");
-    return;
-  }
-
-  container.innerHTML = '<em>Token type &lt;' + esc(local || '?') +
-      '&gt; — see the Token XML tab.</em>';
+  container.innerHTML = tokenDetails.html(tokenDetails.model(tokenEl),
+                                          { signerCell: certCell });
   log.debug("Leaving buildTokenDetails().");
 }
 
-function prettyJson(s) {
-  log.debug("Entering prettyJson().");
-  try {
-    log.debug("Leaving prettyJson().");
-    return JSON.stringify(JSON.parse(s), null, 2);
-  } catch (e) {
-    log.debug("Leaving prettyJson().");
-    return s;
+// "Use as next OnBehalfOf" / "Use as next ActAs" (#669): the issued token
+// goes into the WS-Trust Test Tools page's field for the next hop, that
+// element's box ticked and the other's box and field cleared, and the page
+// is opened. The AppliesTo and the requester's credential are the next
+// hop's, so they are left as they are for the user to set.
+//
+// The token is the text inside <wst:RequestedSecurityToken> exactly as the
+// STS sent it, so a signed assertion reaches the next STS byte for byte. A
+// bare JWT is put in the wsse:BinarySecurityToken iya-sts reads (ValueType
+// urn:ietf:params:oauth:token-type:jwt); after Decrypt, the decrypted
+// token is used.
+function useAsNext(element) {
+  log.debug("Entering useAsNext(). " + element);
+  var next = tokenDetails.nextHopToken({
+    responseXml: lastResponseXml,
+    tokenXml: lastTokenXml,
+    decrypted: !!lastDecryptedXml,
+    parse: function (xml) {
+      return new DOMParser().parseFromString(xml, 'application/xml');
+    }
+  });
+  var label = element === 'actas' ? 'ActAs' : 'OnBehalfOf';
+  if (!next.token) {
+    setVal('wst_next_hop_status', 'No issued token to carry into ' + label +
+           ' — this response has no <wst:RequestedSecurityToken>.');
+    log.debug("Leaving useAsNext(). No token.");
+    return false;
   }
+  if (!window.localStorage) {
+    setVal('wst_next_hop_status', 'This browser has no localStorage; copy ' +
+           'the token from the Token XML tab instead.');
+    log.debug("Leaving useAsNext(). No storage.");
+    return false;
+  }
+  var current = localStorage.getItem('wstrust_wst_trust_version') || '';
+  var writes = tokenDetails.nextHopStorage(element, next.token, current);
+  Object.keys(writes).forEach(function (k) {
+    localStorage.setItem(k, writes[k]);
+  });
+  setVal('wst_next_hop_status', label + ' set (' + next.how + ') — set the ' +
+         'next AppliesTo and the next requester\'s credential, then Send.');
+  log.debug("Leaving useAsNext(). " + next.how);
+  window.location.assign('/wstrust_tools.html');
+  return false;
+}
+
+function useAsNextOnBehalfOf() {
+  log.debug("Entering useAsNextOnBehalfOf().");
+  log.debug("Leaving useAsNextOnBehalfOf().");
+  return useAsNext('onbehalfof');
+}
+
+function useAsNextActAs() {
+  log.debug("Entering useAsNextActAs().");
+  log.debug("Leaving useAsNextActAs().");
+  return useAsNext('actas');
 }
 
 // The document Decrypt is given. An element that still carries its
@@ -1293,5 +1233,7 @@ module.exports = {
   verifyMessage,
   trustSettingsChanged,
   loadCaFiles,
-  viewMessageSignerCert
+  viewMessageSignerCert,
+  useAsNextOnBehalfOf,
+  useAsNextActAs
 };

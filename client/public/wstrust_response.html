@@ -117,6 +117,16 @@
   </div>
   <div id="wst_sig_details"></div>
 
+  <div class="saml-sub" id="wst_next_hop_section">
+    <div class="saml-sub-title">Chain to the next hop</div>
+    <p class="saml-note">Carry this token into the next request: the WS-Trust Test Tools page opens with it in <code>&lt;wst:OnBehalfOf&gt;</code> (impersonation) or <code>&lt;wst14:ActAs&gt;</code> (delegation, WS-Trust 1.4), that box ticked and the other cleared. The token goes as the STS sent it; a bare JWT goes in the <code>wsse:BinarySecurityToken</code> iya-sts reads. Set the next <strong>AppliesTo</strong> and the next requester's credential there.</p>
+    <div class="saml-row">
+      <input type="button" class="saml-btn" id="wst_use_next_onbehalfof" value="Use as next OnBehalfOf" onclick="return wstrust_response.useAsNextOnBehalfOf();" title="Put the issued token in the next request's wst:OnBehalfOf (OnBehalfOf ticked, ActAs cleared) and open the WS-Trust Test Tools page." />
+      <input type="button" class="saml-btn" id="wst_use_next_actas" value="Use as next ActAs" onclick="return wstrust_response.useAsNextActAs();" title="Put the issued token in the next request's wst14:ActAs (ActAs ticked, OnBehalfOf cleared, WS-Trust 1.4) and open the WS-Trust Test Tools page." />
+      <input class="saml-status saml-grow" type="text" id="wst_next_hop_status" readonly />
+    </div>
+  </div>
+
   <div class="saml-sub">
     <div class="saml-sub-title">Decrypt (the response's EncryptedData / EncryptedAssertion)</div>
     <p class="saml-note" id="wst_dec_key_note">If the STS returns an encrypted token (a <code>&lt;xenc:EncryptedData&gt;</code> / <code>&lt;saml:EncryptedAssertion&gt;</code> in the RSTR, or a message-level EncryptedData), decrypt it in the browser with the requestor private key. Prefilled from the signing key on the WS-Trust Test Tools page.</p>
