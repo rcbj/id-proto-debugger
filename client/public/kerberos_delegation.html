@@ -108,7 +108,12 @@ this service as anybody&rdquo;.</p>
       <select id="krb_transport" class="krb-field">
         <option value="tcp" selected="selected">TCP</option>
         <option value="udp">UDP</option>
+        <option value="kkdcp">MS-KKDCP (HTTPS)</option>
       </select>
+      <div id="krb_kdc_proxy_url_row" class="krb-proxy-url" hidden>
+        <div class="tooltip"><label for="krb_kdc_proxy_url">KDC proxy URL</label><span class="tooltiptext">MS-KKDCP: the request goes to this https URL in a KDC-PROXY-MESSAGE, and the proxy finds the realm's KDC. Sent by the api, under the same address policy as every other URL it fetches; the KDC host and port above are not used.</span></div>
+        <input type="text" id="krb_kdc_proxy_url" class="krb-field" value="" spellcheck="false" placeholder="https://kdc.example.com/KdcProxy">
+      </div>
     </div>
   </div>
 </fieldset>

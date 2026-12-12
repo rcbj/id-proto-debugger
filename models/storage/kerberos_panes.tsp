@@ -33,6 +33,10 @@ model KerberosPanesKeys {
   @storageKey(#{ class: "ordinary" })
   krb_kdc_port: unknown;
 
+  /** The MS-KKDCP proxy's URL, for the "kkdcp" transport (#671). */
+  @storageKey(#{ class: "ordinary" })
+  krb_kdc_proxy_url: unknown;
+
   @storageKey(#{ class: "ordinary" })
   krb_principal: unknown;
 
