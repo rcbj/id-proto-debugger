@@ -296,24 +296,24 @@ async function agreesWithIyaStsCodec(codec) {
     till: new Date("2037-01-01T00:00:00Z"), nonce: 12345, etypes: [20, 19]
   };
   const inner = kfast.encFastReq({ fastOptions: [],
-    padata: [{ type: msgs.PA_TYPE.OTP_REQUEST, value: ours }],
+    padata: [{ type: kfast.PA_TYPE.OTP_REQUEST, value: ours }],
     reqBody: body });
   const innerThere = codec.readFastReq(inner);
   assert.strictEqual(innerThere.reqBody.realm, "EXAMPLE.COM");
-  assert.strictEqual(innerThere.padata[0].type, msgs.PA_TYPE.OTP_REQUEST);
+  assert.strictEqual(innerThere.padata[0].type, kfast.PA_TYPE.OTP_REQUEST);
 
   const finished = { timestamp: new Date("2026-12-12T10:00:00Z"), usec: 5,
     crealm: "EXAMPLE.COM", cname: { type: 1, name: ["bob"] },
     ticketChecksum: reqChecksum };
   const responseThere = codec.encFastResponse({
-    padata: [{ type: msgs.PA_TYPE.OTP_CHALLENGE, value: offered }],
+    padata: [{ type: kfast.PA_TYPE.OTP_CHALLENGE, value: offered }],
     strengthenKey: { etype: 20, key: kcrypto.randomBytes(32) },
     finished: finished, nonce: 777 });
   const response = kfast.readFastResponse(responseThere);
   assert.strictEqual(response.nonce, 777);
   assert.strictEqual(response.strengthenKey.etype, 20);
   assert.strictEqual(response.finished.crealm, "EXAMPLE.COM");
-  assert.strictEqual(response.padata[0].type, msgs.PA_TYPE.OTP_CHALLENGE);
+  assert.strictEqual(response.padata[0].type, kfast.PA_TYPE.OTP_CHALLENGE);
   assert.strictEqual(hex(kfast.encFastResponse(response)), hex(responseThere),
     "a KrbFastResponse re-encodes differently here");
   assert.strictEqual(hex(codec.readFastReply(kfast.encFastReply(encData))
@@ -349,7 +349,7 @@ async function describerShowsOtpAndHidesThePin(codec) {
       { type: msgs.PA_TYPE.FX_ERROR, value: msgs.encKrbError({
         errorCode: 25, stime: new Date(), susec: 0, realm: "EXAMPLE.COM",
         sname: { type: 2, name: ["krbtgt", "EXAMPLE.COM"] } }) },
-      { type: msgs.PA_TYPE.OTP_CHALLENGE, value: codec.encOtpChallenge({
+      { type: kfast.PA_TYPE.OTP_CHALLENGE, value: codec.encOtpChallenge({
         nonce: nonce, service: "iya-sts",
         tokenInfo: [{ flags: [3, 6], length: 6, format: 0 }] }) },
       { type: msgs.PA_TYPE.FX_COOKIE, value: kcrypto.randomBytes(48) }
@@ -358,7 +358,7 @@ async function describerShowsOtpAndHidesThePin(codec) {
   const eData = asn1.encSequenceOf([msgs.encPaData({
     type: msgs.PA_TYPE.FX_FAST,
     value: kfast.encFastReply({ etype: 20, cipher: await profile.encrypt(
-      armorKey.key, kcrypto.KEY_USAGE.FAST_REP, response) })
+      armorKey.key, kfast.KEY_USAGE.FAST_REP, response) })
   })]);
   const err = msgs.encKrbError({ errorCode: 25, stime: new Date(), susec: 0,
     realm: "EXAMPLE.COM", sname: { type: 2, name: ["krbtgt", "EXAMPLE.COM"] },
@@ -387,7 +387,7 @@ async function describerShowsOtpAndHidesThePin(codec) {
       etypes: [20] } });
   const fr = kfast.encFastRequest({ reqChecksum: { type: 20,
     checksum: new Uint8Array(24) }, encFastReq: { etype: 20,
-    cipher: await profile.encrypt(armorKey.key, kcrypto.KEY_USAGE.FAST_ENC,
+    cipher: await profile.encrypt(armorKey.key, kfast.KEY_USAGE.FAST_ENC,
       inner) } });
   const asReq = msgs.encKdcReq({ msgType: msgs.MSG_TYPE.AS_REQ,
     padata: [{ type: msgs.PA_TYPE.FX_FAST, value: fr }],
@@ -621,7 +621,7 @@ async function ticketShowsTheIndicator(codec) {
   const svc = kcrypto.etypeById(18);
   const cammac = codec.encCammac({ elementsBytes: elements,
     svcVerifier: { enctype: 18, mac: { type: svc.checksumType,
-      checksum: await svc.checksum(serviceKey.key, kcrypto.KEY_USAGE.CAMMAC,
+      checksum: await svc.checksum(serviceKey.key, kfast.KEY_USAGE.CAMMAC,
         elements) } } });
   const part = msgs.encEncTicketPart({
     flags: [1], key: { etype: 18, key: kcrypto.randomBytes(32) },

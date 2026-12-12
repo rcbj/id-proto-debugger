@@ -77,8 +77,30 @@ if (logLevelProblem) {
 }
 
 var toBytes = prim.toBytes;
-var USAGE = kcrypto.KEY_USAGE;
-var PA = msgs.PA_TYPE;
+// FAST's, OTP's and AD-CAMMAC's numbers, over the shared tables rather than
+// in them: tests/krb5_codec_sync.js holds krb5_crypto.js's KEY_USAGE and
+// krb5_messages.js's PA_TYPE equal to iya-sts's copy of the codec, whose FAST
+// lives in a module of its own just as this one does.
+var KEY_USAGE = Object.freeze(Object.assign({}, kcrypto.KEY_USAGE, {
+  PA_OTP_REQUEST: 45,                // PA-OTP-REQUEST encData, the armor key
+  FAST_REQ_CHKSUM: 50,               // KrbFastArmoredReq req-checksum
+  FAST_ENC: 51,                      // KrbFastArmoredReq enc-fast-req
+  FAST_REP: 52,                      // KrbFastArmoredRep enc-fast-rep
+  FAST_FINISHED: 53,                 // KrbFastFinished ticket-checksum
+  ENC_CHALLENGE_CLIENT: 54,          // PA-ENCRYPTED-CHALLENGE, client's
+  ENC_CHALLENGE_KDC: 55,             // PA-ENCRYPTED-CHALLENGE, the KDC's
+  CAMMAC: 64                         // AD-CAMMAC verifier MACs (RFC 7751)
+}));
+var PA_TYPE = Object.freeze(Object.assign({}, msgs.PA_TYPE, {
+  AUTHENTICATION_SET: 134,           // RFC 6113
+  AUTH_SET_SELECTED: 135,
+  OTP_CHALLENGE: 141,                // RFC 6560
+  OTP_REQUEST: 142,
+  OTP_PIN_CHANGE: 144,
+  REQ_ENC_PA_REP: 149                // RFC 6806 section 11
+}));
+var USAGE = KEY_USAGE;
+var PA = PA_TYPE;
 
 // RFC 6113 section 5.4.1: the one armor type defined.
 var ARMOR_AP_REQUEST = 1;
@@ -1032,6 +1054,8 @@ async function openArmoredAsRep(opened, replyKey, nonce) {
 }
 
 module.exports = {
+  KEY_USAGE: KEY_USAGE,
+  PA_TYPE: PA_TYPE,
   ARMOR_AP_REQUEST: ARMOR_AP_REQUEST,
   FAST_OPTION: FAST_OPTION,
   FAST_OPTION_NAMES: FAST_OPTION_NAMES,
