@@ -612,11 +612,6 @@ COPY client/src/kerberos_panes.js ./
 # kerberos_panes.js requires ./kerberos_hex inside a function, so a flat copy
 # that reached that path without it would fail when called (#429).
 COPY client/src/kerberos_hex.js ./
-# The Operations History pane. It loads client/src/kerberos_history.js, which
-# requires client/src/op_history.js — the store the SAML, WS-Trust and
-# WS-Federation logs share — so both come in flat.
-COPY tests/krb5_operation_history.js ./
-COPY client/src/kerberos_history.js client/src/op_history.js ./
 
 # ---------------------------------------------------------------------------
 # Staging stage 1b. Split off the end of stage 1 on 2026-11-16, when the
@@ -628,6 +623,14 @@ COPY client/src/kerberos_history.js client/src/op_history.js ./
 # ---------------------------------------------------------------------------
 FROM ubuntu:latest AS files1b
 WORKDIR /usr/src/app
+# Moved here from the end of stage 1 on 2026-12-12, when the Kerberos
+# delegation merges took stage 1 back to 101 layers.
+#
+# The Operations History pane. It loads client/src/kerberos_history.js, which
+# requires client/src/op_history.js — the store the SAML, WS-Trust and
+# WS-Federation logs share — so both come in flat.
+COPY tests/krb5_operation_history.js ./
+COPY client/src/kerberos_history.js client/src/op_history.js ./
 #
 # THE WIRING HALF OF BOTH PANE TESTS reads the five pages, their bundles and the
 # two partials as TEXT — a page that includes a pane and never mount()s it
