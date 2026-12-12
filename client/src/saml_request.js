@@ -117,6 +117,8 @@ var forgeMdFor = xmldsig.forgeMdFor;
 var mgfMdFor = xmldsig.mgfMdFor;
 var encPlaintext = xmldsig.encPlaintext;
 var xmlEscape = xmldsig.xmlEscape;
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'saml_request',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -1275,7 +1277,8 @@ function generateKeys() {
       try {
         if (pqSpec.family !== 'hsslms') {
           pqKeys.generateWithCertificate(pqSpec, x509,
-              'CN=SAML debugger SP (' + pqSpec.alg + ')').then(function (g) {
+              'CN=SAML debugger SP (' + pqSpec.alg + ')',
+              SP_CERT_PROFILE).then(function (g) {
             setVal('saml_sp_private_key', g.privatePem);
             setVal('saml_sp_public_key', g.certPem);
             setStatus('saml_call_status', 'Generated a ' + pqSpec.label +
@@ -1318,15 +1321,17 @@ function generateKeys() {
   var bits = parseInt(val('saml_key_bits'), 10) || 2048;
   setStatus('saml_call_status', 'Generating ' + bits + '-bit RSA key pair…');
   // Defer so the status paints before the (synchronous, slow) keygen runs.
-  setTimeout(function () {
+  setTimeout(async function () {
     try {
       var kp = forge.pki.rsa.generateKeyPair({ bits: bits, e: 0x10001 });
-      setVal('saml_sp_private_key',
-             forge.pki.privateKeyToPem(kp.privateKey).trim() + '\n');
+      var privatePem = forge.pki.privateKeyToPem(kp.privateKey).trim() + '\n';
       // The SP's public credential is presented as its self-signed certificate.
       // The field id keeps the legacy "saml_sp_public_key" name (localStorage /
       // stored-state compatibility), but it holds the certificate PEM.
-      setVal('saml_sp_public_key', spSelfSignedCertPem(kp));
+      var certPem = await spSelfSignedCertPem(privatePem,
+          forge.pki.publicKeyToPem(kp.publicKey));
+      setVal('saml_sp_private_key', privatePem);
+      setVal('saml_sp_public_key', certPem);
       setStatus('saml_call_status', 'Key pair generated.');
       saveState();
       autoBuildRequest(); // re-sign the request now that a key pair exists
@@ -1339,21 +1344,29 @@ function generateKeys() {
   return false;
 }
 
-function spSelfSignedCertPem(kp) {
+// THE SP'S KEY BOTH SIGNS AND IS ENCRYPTED TO: it signs the AuthnRequest and
+// the LogoutRequest, and the response page decrypts an EncryptedAssertion
+// with the same private key. So its certificate is x509.js's 'sign-encrypt'
+// profile — digitalSignature and keyEncipherment, no EKU — rather than the
+// bare forge certificate this was until 2026-12-11, which carried no
+// extensions at all: no KeyUsage for an IdP that checks one to refuse, no
+// basicConstraints to say it is not a CA, no key identifiers.
+var SP_CERT_PROFILE = 'sign-encrypt';
+
+async function spSelfSignedCertPem(privatePem, publicPem) {
   log.debug("Entering spSelfSignedCertPem().");
-  var cert = forge.pki.createCertificate();
-  cert.publicKey = kp.publicKey;
-  cert.serialNumber = '01';
-  cert.validity.notBefore = new Date();
-  cert.validity.notAfter = new Date();
-  cert.validity.notAfter.setFullYear(cert.validity.notBefore.getFullYear() + 5);
-  var attrs = [{ name: 'commonName', value: val('saml_sp_entity_id') ||
-      'saml-debugger-sp' }];
-  cert.setSubject(attrs);
-  cert.setIssuer(attrs);
-  cert.sign(kp.privateKey, forge.md.sha256.create());
+  // The array form, because an entityID is a URL and a DN string would split
+  // at the first '=' of its query.
+  var pem = await x509.selfSignedCertPem({
+    subject: [{ name: 'CN', value: val('saml_sp_entity_id') ||
+        'saml-debugger-sp' }],
+    publicPem: publicPem,
+    privatePem: privatePem,
+    desc: { kind: 'rsa', hash: 'SHA-256' },
+    profile: SP_CERT_PROFILE
+  });
   log.debug("Leaving spSelfSignedCertPem().");
-  return forge.pki.certificateToPem(cert).trim() + '\n';
+  return pem;
 }
 
 function downloadKeys() {
@@ -2734,9 +2747,8 @@ function showTab(evt, tabId) {
   return false;
 }
 
-// Open the certificate-details page for the cert in the given field (the IdP
-// signer cert or the generated SP cert). The cert is handed over via
-// localStorage ('saml_cert_view') and shown in a new tab.
+// Show the cert in the given field (the IdP signer cert or the generated SP
+// cert) in the certificate dialog (cert_viewer.js) over this page.
 function viewCertificate(fieldId) {
   log.debug("Entering viewCertificate().");
   var pem = val(fieldId);
@@ -2745,12 +2757,7 @@ function viewCertificate(fieldId) {
     log.debug("Leaving viewCertificate().");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view', pem);
-  } catch (e) {
-    // No storage available in this context.
-  }
-  window.open('/saml_cert.html?from=saml_request.html', '_blank');
+  certViewer.show(pem);
   log.debug("Leaving viewCertificate().");
   return false;
 }

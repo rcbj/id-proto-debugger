@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <title>OAuth2 & OpenID Connect Debugger — SAML Certificate Details</title>
+    <title>OAuth2 & OpenID Connect Debugger — Certificate Details</title>
     <link href="/css/bootstrap.css" rel="stylesheet">
     <link href="/css/header.css" rel="stylesheet">
     <link href="/css/bottom.css" rel="stylesheet">
@@ -24,23 +24,21 @@
 
 <p class="saml-return"><a id="return_link" href="/saml_request.html">&larr; Return to SAML Test Tools</a></p>
 
-<p class="saml-intro">Full details of an <strong>X.509 certificate</strong>. Paste any certificate below (PEM or bare base64 DER) and click Parse to inspect its subject, issuer, validity, public key, extensions, and fingerprints.</p>
+<p class="saml-intro">Every field of an <strong>X.509 certificate</strong>, in RFC 5280's order. Paste a certificate (PEM or bare base64 DER) in the <strong>PEM</strong> tab and click Parse; the <strong>Fields</strong> tab then shows its version, serial number, signature algorithms and their parameters, issuer and subject attribute by attribute, validity, public key, unique identifiers, every extension with its raw value, the signature, and the fingerprints. The "View certificate" links on the other pages open the same two tabs in a dialog over the page you are on.</p>
 
-<fieldset class="saml-pane" id="pane_cert_input">
+<fieldset class="saml-pane" id="pane_cert">
   <legend>Certificate</legend>
-  <div class="saml-field">
-    <label class="saml-has-copy" title="Certificate in PEM or bare base64 DER form.">Certificate <button type="button" class="saml-copy" onclick="return saml_cert.copyField('saml_cert_input');">Copy</button></label>
-    <textarea rows="6" id="saml_cert_input" name="saml_cert_input"></textarea>
+  <div id="saml_cert_tabs"></div>
+  <div id="saml_cert_pem_editor">
+    <div class="saml-field">
+      <label class="saml-has-copy" for="saml_cert_input" title="Certificate in PEM or bare base64 DER form. A bundle is fine: the first certificate in it is the one shown.">Certificate (PEM or base64 DER) <button type="button" class="saml-copy" onclick="return saml_cert.copyField('saml_cert_input');">Copy</button></label>
+      <textarea rows="14" id="saml_cert_input" name="saml_cert_input"></textarea>
+    </div>
+    <div class="saml-row">
+      <input type="button" class="saml-btn" value="Parse" onclick="return saml_cert.parseCert();" title="Parse the certificate and show its fields." />
+      <input class="saml-status saml-grow" type="text" id="saml_cert_status" name="saml_cert_status" readonly />
+    </div>
   </div>
-  <div class="saml-row">
-    <input type="button" class="saml-btn" value="Parse" onclick="return saml_cert.parseCert();" title="Parse and display the certificate details." />
-    <input class="saml-status saml-grow" type="text" id="saml_cert_status" name="saml_cert_status" readonly />
-  </div>
-</fieldset>
-
-<fieldset class="saml-pane" id="pane_cert_details">
-  <legend>Details</legend>
-  <div id="saml_cert_details">&nbsp;</div>
 </fieldset>
 
 <link rel="apple-touch-icon" sizes="57x57" href="/apple-icon-57x57.png">

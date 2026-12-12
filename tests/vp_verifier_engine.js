@@ -592,7 +592,8 @@ async function ipHosts() {
       root: root });
     const leaf = new nodeCrypto.X509Certificate(id.leafPem);
     const san = leaf.subjectAltName || "";
-    ok(new RegExp("^IP Address:" + one[1].replace(/\./g, "\\.") + "$", "i")
+    ok(new RegExp("^IP Address:" +
+       one[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i")
        .test(san), one[0] + ": the SAN must be one iPAddress and no " +
        "dNSName; node read " + JSON.stringify(san));
     eq(id.ipAddress, one[0].replace(/^\[|\]$/g, ""),
@@ -4441,8 +4442,9 @@ async function requestSideFindings(env) {
   // numbering written here), not through x509.js.
   const leafKu = keyUsageOf(env.identity.leafDer);
   ok(leafKu.critical, "the leaf carries a critical KeyUsage");
-  eq(leafKu.names, ["digitalSignature"],
-     "the P-256 leaf asserts digitalSignature only (RFC 5480 section 3)");
+  eq(leafKu.names, ["digitalSignature", "nonRepudiation"],
+     "the P-256 leaf is a JWS signer on the digital-signature profile, " +
+     "and asserts only bits RFC 5480 section 3 permits");
   const rootKu = keyUsageOf(env.identity.rootDer);
   ok(rootKu.names.indexOf("keyCertSign") !== -1 &&
      rootKu.names.indexOf("keyEncipherment") === -1,

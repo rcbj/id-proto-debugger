@@ -1931,12 +1931,6 @@
       "group": "client/src/ssf.js"
     },
     {
-      "key": "saml_cert_view",
-      "class": "ordinary",
-      "group": "client/src/digital_signature.js",
-      "area": "local"
-    },
-    {
       "key": "saml_last_nameid",
       "class": "ordinary",
       "group": "client/src/saml_response.js",

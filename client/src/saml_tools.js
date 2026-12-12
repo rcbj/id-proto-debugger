@@ -41,6 +41,8 @@ var wv = require("./wss_verify"); // a verifier for any key family (#639)
 var pqKeys = require("./pq_xml_keys");
 var x509 = require("./x509");
 var hbs = require("./hbs");
+// The certificate dialog every "View certificate" link here opens.
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'saml_tools',
     level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
@@ -1152,7 +1154,7 @@ function generateKeys() {
         if (spec.family !== 'hsslms') {
           pqKeys.generateWithCertificate(spec, x509,
               'CN=' + (val('sa_issuer') || 'saml-assertion-issuer') + ' (' +
-              spec.alg + ')').then(function (g) {
+              spec.alg + ')', 'digital-signature').then(function (g) {
             setVal('sa_private_key', g.privatePem);
             setVal('sa_public_key', g.certPem);
             setStatus('sa_sign_status', 'Generated a ' + spec.label +
@@ -1190,10 +1192,11 @@ function generateKeys() {
   var bits = num('sa_key_bits', 2048);
   setStatus('sa_sign_status', 'Generating ' + bits + '-bit RSA key pair…');
   // Defer so the status paints before the (synchronous, slow) keygen runs.
-  setTimeout(function () {
+  setTimeout(async function () {
     try {
-      var kp = xd.generateKeyPair(bits, val('sa_issuer') ||
-          'saml-assertion-issuer');
+      // The ISSUER's key only signs the assertion, so 'digital-signature'.
+      var kp = await rsaKeyPairWithCertificate(bits, val('sa_issuer') ||
+          'saml-assertion-issuer', 'digital-signature');
       setVal('sa_private_key', kp.privateKeyPem);
       setVal('sa_public_key', kp.certPem);
       setStatus('sa_sign_status', 'Key pair generated.');
@@ -1207,13 +1210,33 @@ function generateKeys() {
   return false;
 }
 
+// An RSA pair (common/xmldsig.js) and its self-signed certificate under the
+// x509.js profile for what the key is for. The CN is the array form because
+// an issuer is usually a URL, which a DN string would split at its first '='.
+async function rsaKeyPairWithCertificate(bits, cn, profile) {
+  log.debug("Entering rsaKeyPairWithCertificate(). profile=" + profile);
+  var kp = xd.generateRsaKeyPair(bits);
+  kp.certPem = await x509.selfSignedCertPem({
+    subject: [{ name: 'CN', value: cn }],
+    publicPem: kp.publicKeyPem,
+    privatePem: kp.privateKeyPem,
+    desc: { kind: 'rsa', hash: 'SHA-256' },
+    profile: profile
+  });
+  log.debug("Leaving rsaKeyPairWithCertificate().");
+  return kp;
+}
+
 function generateEncryptionKeys() {
   log.debug("Entering generateEncryptionKeys().");
   var bits = num('sa_enc_key_bits', 2048);
   setStatus('sa_enc_status', 'Generating ' + bits + '-bit RSA key pair…');
-  setTimeout(function () {
+  setTimeout(async function () {
     try {
-      var kp = xd.generateKeyPair(bits, 'saml-assertion-recipient');
+      // The RECIPIENT's key is only encrypted to (the EncryptedAssertion's
+      // key transport), so 'key-encipherment'.
+      var kp = await rsaKeyPairWithCertificate(bits,
+          'saml-assertion-recipient', 'key-encipherment');
       setVal('sa_enc_private_key', kp.privateKeyPem);
       setVal('sa_enc_cert', kp.certPem);
       setStatus('sa_enc_status', 'Recipient key pair generated.');
@@ -1520,12 +1543,7 @@ function viewCertificate(fieldId) {
     log.debug("Leaving viewCertificate().");
     return false;
   }
-  try {
-    if (window.localStorage) localStorage.setItem('saml_cert_view', pem);
-  } catch (e) {
-    // No storage available in this context.
-  }
-  window.open('/saml_cert.html?from=saml_tools.html', '_blank');
+  certViewer.show(pem);
   log.debug("Leaving viewCertificate().");
   return false;
 }

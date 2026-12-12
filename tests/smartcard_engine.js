@@ -593,7 +593,8 @@ async function pivCertificates() {
   var pem = await x509.selfSignedCertPem({
     subject: "CN=piv-test",
     publicPem: pair.publicKey,
-    privatePem: pair.privateKey
+    privatePem: pair.privateKey,
+    profile: "digital-signature"
   });
   var der = Buffer.from(bytes.pemToDer(pem));
   var inner = Buffer.concat([
@@ -2040,7 +2041,7 @@ async function realCardVectors() {
         k + ": generation time is not yubikit's " + when);
     var fpr = /^0+$/.test(key.fingerprint) ? "(not set)" : key.fingerprint;
     assert.ok(new RegExp("Fingerprints=[^\n]*" + LABEL[k].toLowerCase() +
-        " " + fpr.replace(/[()]/g, "\\$&")).test(ardText),
+        " " + fpr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).test(ardText),
         k + ": fingerprint is not yubikit's " + fpr);
 
     var answer = cardAnswer(cardStep("pgp", STEP[k]));

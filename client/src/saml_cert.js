@@ -4,11 +4,9 @@
 // File: saml_cert.js
 // Author: Robert C. Broeckelmann Jr.
 //
-// Certificate details page, shared by nine others. Reads the certificate saved
-// by whichever page sent you here (localStorage key saml_cert_view), or the
-// SAML signer certificate (samltools_saml_signer_cert, a bare base64 DER
-// string out of an IdP's metadata), or any PEM/base64 pasted into the box, and
-// renders what is in it.
+// Certificate details page: any PEM/base64 pasted into the box, or the SAML
+// signer certificate (samltools_saml_signer_cert, a bare base64 DER string
+// out of an IdP's metadata), rendered field by field.
 //
 // IT PARSES WITH x509.js, NOT node-forge, and that is the whole of the
 // 2026-08-18 change to this file. node-forge's certificateFromPem() reads the
@@ -25,10 +23,21 @@
 // of a certificate rather than two: every extension it can build it can also
 // read back, and describeCertificate() names the key algorithm from the
 // SubjectPublicKeyInfo whether or not this browser can import the key.
+//
+// SINCE 2026-12-11 IT IS TWO TABS, AND IT IS NO LONGER WHERE "VIEW
+// CERTIFICATE" GOES. The fields are cert_viewer.js's — every field of RFC 5280
+// section 4.1, from x509.js's certificateFields() — and the same module draws
+// them in a dialog over whichever page has a "View certificate" link, so
+// nothing hands a certificate to this page through localStorage any more
+// (the `saml_cert_view` key is gone). What is left here is the page for a
+// certificate you PASTE, reached from the Tools panes. The PEM tab is the
+// editable box with its Parse button, which is the one copy of the
+// certificate on the page: the read-only PEM that used to follow the table
+// repeated the box above it.
 
 var appconfig = require(process.env.CONFIG_FILE);
 var bunyan = require("bunyan");
-var x509 = require("./x509.js");
+var certViewer = require("./cert_viewer");
 var log = bunyan.createLogger({ name: 'saml_cert', level: appconfig.logLevel });
 log.info("Log initialized. logLevel=" + log.level());
 
@@ -49,46 +58,6 @@ function setVal(id, v) {
   if (e) e.value = (v == null ? '' : v);
   log.debug("Leaving setVal().");
 }
-function esc(s) {
-  log.debug("Entering esc().");
-  log.debug("Leaving esc().");
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-// Accept PEM or bare base64 DER; return normalized PEM.
-//
-// A pasted bundle is normal — an IdP's metadata carries a chain, and so does
-// half of what anybody has in a file — so the FIRST certificate is taken
-// rather than the concatenation of all of them. x509.js's pemToDer() strips
-// every armour line before it decodes, which turns two certificates into one
-// unparseable blob and an error about ASN.1 rather than about a chain.
-function toPem(input) {
-  log.debug("Entering toPem().");
-  var s = (input || '').trim();
-  if (!s) {
-    log.debug("Leaving toPem().");
-    return '';
-  }
-  if (s.indexOf('-----BEGIN') >= 0) {
-    var first = s.match(
-        /-----BEGIN [^-]*-----[\s\S]*?-----END [^-]*-----/);
-    log.debug("Leaving toPem(). PEM.");
-    return first ? first[0] + '\n' : s;
-  }
-  var b64 = s.replace(/\s+/g, '');
-  var lines = b64.match(/.{1,64}/g) || [b64];
-  log.debug("Leaving toPem().");
-  return '-----BEGIN CERTIFICATE-----\n' + lines.join('\n') +
-      '\n-----END CERTIFICATE-----\n';
-}
-
-function row(k, v) {
-  log.debug("Entering row().");
-  log.debug("Leaving row().");
-  return '<tr><td class="saml-key">' + esc(k) + '</td><td>' + esc(v) +
-      '</td></tr>';
-}
 
 // The button's handler. describeCertificate() is async — it imports the public
 // key and digests the DER — so the work is done by renderCert() and this
@@ -106,60 +75,49 @@ function parseCert() {
 function fail(message) {
   log.debug("Entering fail().");
   setVal('saml_cert_status', message);
-  el('saml_cert_details').innerHTML = '&nbsp;';
   log.debug("Leaving fail().");
 }
 
+// The PEM editor, which lives in the PEM tab. Kept as one element for the
+// page's life and moved into each new rendering of the tabs, so what is typed
+// in it survives a Parse.
+var PEM_EDITOR = null;
+
+function pemEditor() {
+  log.debug("Entering pemEditor().");
+  if (!PEM_EDITOR) PEM_EDITOR = el('saml_cert_pem_editor');
+  log.debug("Leaving pemEditor().");
+  return PEM_EDITOR;
+}
+
+// Draw the two tabs. With a certificate in the box the Fields tab opens;
+// without one, the PEM tab, because that is where the box is.
 async function renderCert() {
   log.debug("Entering renderCert().");
-  var pem = toPem(val('saml_cert_input'));
-  if (!pem) {
+  var text = val('saml_cert_input');
+  var container = el('saml_cert_tabs');
+  if (!text.trim()) {
+    await certViewer.renderTabs(container, '', { pemPanel: pemEditor(),
+                                                  tab: 'pem' });
     fail('Paste a certificate first.');
     log.debug("Leaving renderCert(). Nothing to parse.");
     return;
   }
-  var described;
+  var fields;
   try {
-    described = await x509.describeCertificate(pem);
+    fields = await certViewer.renderTabs(container, text,
+        { pemPanel: pemEditor(), tab: 'fields' });
   } catch (e) {
     log.error('renderCert: ' + e.message);
     fail('Parse error: ' + e.message);
     log.debug("Leaving renderCert(). Not a certificate.");
     return;
   }
-
-  var html = '<table class="saml-table" id="saml_cert_table">';
-  html += row('Subject', described.subject);
-  html += row('Issuer', described.issuer);
-  html += row('Serial Number', described.serialHex);
-  html += row('Version', 'v' + described.version);
-  html += row('Not Before', described.notBefore);
-  html += row('Not After', described.notAfter);
-  html += row('Signature Algorithm', described.signatureAlgorithm + ' (' +
-      described.signatureAlgorithmOid + ')');
-  html += row('Public Key', described.publicKey);
-  html += row('Public Key Algorithm', described.publicKeyAlgorithm);
-  html += row('Self-signed', described.selfSigned ? 'yes' : 'no');
-  // Null rather than absent when this browser has no Web Crypto — see
-  // fingerprintsOf() in x509.js. The rows stay so that the table does not
-  // quietly change shape.
-  html += row('SHA-1 Fingerprint', described.fingerprints.sha1 ||
-      '(needs Web Crypto, which this page does not have here)');
-  html += row('SHA-256 Fingerprint', described.fingerprints.sha256 ||
-      '(needs Web Crypto, which this page does not have here)');
-  described.extensions.forEach(function (ext) {
-    html += row('Extension: ' + ext.name + (ext.critical ? ' (critical)' : ''),
-        x509.extensionValueText(ext));
-  });
-  html += '</table>';
-  html += '<div class="saml-field" ' +
-      'style="margin-top:10px;"><label>PEM</label><textarea rows="8" ' +
-      'readonly>' + esc(pem.trim()) + '</textarea></div>';
-
-  el('saml_cert_details').innerHTML = html;
-  setVal('saml_cert_status', 'Parsed. ' + described.publicKey + ', signed ' +
-      'with ' + described.signatureAlgorithm + '.');
-  log.debug("Leaving renderCert(). " + described.extensions.length +
+  setVal('saml_cert_status', 'Parsed. ' +
+      fields.subjectPublicKeyInfo.description + ', signed with ' +
+      (fields.signatureAlgorithm.name || fields.signatureAlgorithm.oid) +
+      '; ' + fields.extensions.length + ' extension(s).');
+  log.debug("Leaving renderCert(). " + fields.extensions.length +
       " extension(s).");
 }
 
@@ -229,14 +187,13 @@ function setReturnLink() {
 window.onload = function () {
   log.debug("Entering onload().");
   setReturnLink();
-  // Pre-fill the certificate to view, then auto-parse. Any key-pair page stores
-  // the cert to inspect in 'saml_cert_view'; fall back to the SAML signer cert.
+  // Pre-fill the SAML signer certificate the SAML Test Tools page last read
+  // from an IdP's metadata, if there is one, then draw the tabs either way.
   if (window.localStorage) {
-    var saved = localStorage.getItem('saml_cert_view') ||
-        localStorage.getItem('samltools_saml_signer_cert');
+    var saved = localStorage.getItem('samltools_saml_signer_cert');
     if (saved && !val('saml_cert_input')) setVal('saml_cert_input', saved);
   }
-  if (val('saml_cert_input')) parseCert();
+  parseCert();
   log.debug("Leaving onload().");
 };
 
