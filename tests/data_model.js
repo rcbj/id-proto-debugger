@@ -279,7 +279,7 @@ const REPLACED = {
     // The VC issuance workflow's client secret field (vc_client_auth_pane.js).
     "vc_client_secret"],
   sessionKeys: ["registration_access_token", "dcr_initial_access_token",
-    "introspection_bearer_token"],
+    "introspection_bearer_token", "gnap_named_keys"],
   secretMembers: ["client_secret", "registration_access_token"],
   keypairs: {
     samltools_saml_save_keypair: ["samltools_saml_sp_private_key",

@@ -349,9 +349,9 @@
     },
     {
       "key": "gnap_named_keys",
-      "class": "ordinary",
+      "class": "bearer",
       "group": "client/src/gnap.js",
-      "area": "local"
+      "area": "session"
     },
     {
       "key": "gnap_private_jwk",

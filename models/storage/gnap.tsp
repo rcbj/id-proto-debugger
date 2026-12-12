@@ -21,8 +21,12 @@ model GnapKeys {
   @storageKey(#{ area: "local", class: "ordinary" })
   gnap_mtls_key: unknown;
 
-  /** One private JWK per named tier (#672); follows gnap_save_keypair. */
-  @storageKey(#{ area: "local", class: "ordinary" })
+  /**
+   * One private JWK per named tier (#672). Key material, so it goes through
+   * client/src/secret_storage.js's sessionSet(): this tab only, never
+   * localStorage, and only while gnap_save_keypair is ticked.
+   */
+  @storageKey(#{ area: "session", class: "bearer" })
   gnap_named_keys: unknown;
 
   @storageKey(#{ area: "local", class: "ordinary" })
