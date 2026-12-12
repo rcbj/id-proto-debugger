@@ -277,10 +277,44 @@ function setBox(page, id, on) {
 }
 
 // Type into a map, firing its oninput.
+// The expressions a map's rows show, as drawn.
+function mapRows(page, map) {
+  log.debug("Entering mapRows(). " + map);
+  const boxes = byId(page, map + "_list")
+    .querySelectorAll("input.wst-map-expr");
+  log.debug("Leaving mapRows().");
+  return Array.prototype.map.call(boxes, function (b) {
+    return b.value;
+  });
+}
+
+function typeRow(page, box, text) {
+  log.debug("Entering typeRow().");
+  box.value = text;
+  box.dispatchEvent(new page.window.Event("input", { bubbles: true }));
+  log.debug("Leaving typeRow().");
+}
+
+// Type a map as a person does in the console's shape: one expression a
+// row, each row edited in place, a + for each further row, and the bin for
+// each row too many (from the end). `text` is one expression a line.
 function typeMap(page, map, text) {
   log.debug("Entering typeMap(). " + map);
-  byId(page, map).value = text;
-  page.mod.onMapInput(map);
+  const want = text === "" ? [] : String(text).split("\n");
+  const rowsOf = function () {
+    return byId(page, map + "_list").querySelectorAll("input.wst-map-expr");
+  };
+  for (let i = 0; i < want.length; i++) {
+    if (i >= rowsOf().length) {
+      click(page, map + "_add");
+    }
+    typeRow(page, rowsOf()[i], want[i]);
+  }
+  while (rowsOf().length > want.length) {
+    const rows = rowsOf();
+    click(page, rows[rows.length - 1].parentNode
+      .querySelector("button.wst-map-drop"));
+  }
   log.debug("Leaving typeMap().");
 }
 
@@ -523,6 +557,58 @@ function groupControls() {
           byId(page, map).value === "" && !byId(page, sw).checked &&
           hidden(page, SECTION_OF[sw]));
   });
+  // EACH MAP IS ROWS, one expression to a row with a bin, and a +, as the
+  // iya-sts console draws a list-valued field; the textarea that holds the
+  // value is hidden.
+  page = loadPage("wstrust_tools", {});
+  Object.keys(SWITCH_OF).forEach(function (m) {
+    const area = byId(page, m);
+    check("2 " + m + ": its textarea is hidden, a list of rows drawn",
+          area.hidden && !!byId(page, m + "_list") &&
+          !!byId(page, m + "_add"));
+    check("2 " + m + ": one row per expression, each with a bin",
+          same(mapRows(page, m), wp.parseMap(area.value)) &&
+          byId(page, m + "_list").querySelectorAll("button.wst-map-drop")
+            .length === mapRows(page, m).length,
+          JSON.stringify(mapRows(page, m)));
+  });
+  check("2 the default signing map is two rows: Body, then Timestamp",
+        same(mapRows(page, "wst_sign_request_elements"),
+             [wp.BODY, wp.TIMESTAMP]));
+  click(page, "wst_sign_request_elements_add");
+  check("2 + adds an empty row, not stored until typed into",
+        same(mapRows(page, "wst_sign_request_elements"),
+             [wp.BODY, wp.TIMESTAMP, ""]) &&
+        same(wp.parseMap(byId(page, "wst_sign_request_elements").value),
+             [wp.BODY, wp.TIMESTAMP]) &&
+        page.window.document.activeElement ===
+          byId(page, "wst_sign_request_elements_row_2"));
+  typeRow(page, byId(page, "wst_sign_request_elements_row_2"),
+          "/soap12:Envelope/soap12:Header/wsa:To");
+  check("2 a row typed into is in the map, and the request signs it",
+        same(wp.parseMap(byId(page, "wst_sign_request_elements").value),
+             [wp.BODY, wp.TIMESTAMP,
+              "/soap12:Envelope/soap12:Header/wsa:To"]) &&
+        page.window.document.activeElement ===
+          byId(page, "wst_sign_request_elements_row_2"));
+  click(page, byId(page, "wst_sign_request_elements_row_1").parentNode
+    .querySelector("button.wst-map-drop"));
+  check("2 the bin deletes its row: the Timestamp is out of the map and " +
+        "its box unticked",
+        same(mapRows(page, "wst_sign_request_elements"),
+             [wp.BODY, "/soap12:Envelope/soap12:Header/wsa:To"]) &&
+        !byId(page, "wst_sign_timestamp").checked &&
+        byId(page, "wst_sign_body").checked);
+  setBox(page, "wst_sign_timestamp", true);
+  check("2 a preset box ticked draws its row",
+        mapRows(page, "wst_sign_request_elements").indexOf(wp.TIMESTAMP) >=
+          0, JSON.stringify(mapRows(page, "wst_sign_request_elements")));
+  typeMap(page, "wst_sign_request_elements", "");
+  check("2 every row deleted: 'No expressions.' and a +",
+        mapRows(page, "wst_sign_request_elements").length === 0 &&
+        /No expressions/.test(byId(page, "wst_sign_request_elements_list")
+          .textContent) && !!byId(page, "wst_sign_request_elements_add"));
+
   // A tick over a custom map replaces it and the untick gives it back, as
   // the console does.
   page = loadPage("wstrust_tools", {});
@@ -830,6 +916,9 @@ function groupBuilder() {
         same(map, [wp.BODY, wp.TIMESTAMP,
                    "/soap12:Envelope/soap12:Header/wsa:To"]),
         JSON.stringify(map));
+  check("7 ...and the map's rows show it, one expression a row",
+        same(mapRows(page, "wst_sign_request_elements"), map),
+        JSON.stringify(mapRows(page, "wst_sign_request_elements")));
   check("7 ...says what it added", /1 expression\(s\) added \(1 already/
         .test(byId(page, "wst_xpath_status").textContent),
         byId(page, "wst_xpath_status").textContent);
