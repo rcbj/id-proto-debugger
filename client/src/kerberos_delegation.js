@@ -269,7 +269,9 @@ function kdcTarget() {
   return {
     host: val("krb_kdc_host").trim(),
     port: parseInt(val("krb_kdc_port"), 10) || 88,
-    transport: val("krb_transport") || "tcp"
+    transport: val("krb_transport") || "tcp",
+    // MS-KKDCP (#671); used only when the transport is "kkdcp".
+    kdcProxyUrl: val("krb_kdc_proxy_url").trim()
   };
 }
 

@@ -110,7 +110,12 @@ the TGT is the credential.</p>
       <select id="krb_transport" class="krb-field">
         <option value="tcp" selected="selected">TCP</option>
         <option value="udp">UDP</option>
+        <option value="kkdcp">MS-KKDCP (HTTPS)</option>
       </select>
+      <div id="krb_kdc_proxy_url_row" class="krb-proxy-url" hidden>
+        <div class="tooltip"><label for="krb_kdc_proxy_url">KDC proxy URL</label><span class="tooltiptext">MS-KKDCP: the request goes to this https URL in a KDC-PROXY-MESSAGE, and the proxy finds the realm's KDC. Sent by the api, under the same address policy as every other URL it fetches; the KDC host and port above are not used.</span></div>
+        <input type="text" id="krb_kdc_proxy_url" class="krb-field" value="" spellcheck="false" placeholder="https://kdc.example.com/KdcProxy">
+      </div>
 
       <div class="tooltip"><label for="krb_etypes">Encryption types offered for the new ticket</label><span class="tooltiptext">The encryption types offered, IN PREFERENCE ORDER — the order is the negotiation. The KDC picks the first it supports, so putting 23 (RC4) first tests the weak path by accident.</span></div>
       <input type="text" id="krb_etypes" class="krb-field" value="18 17" spellcheck="false">

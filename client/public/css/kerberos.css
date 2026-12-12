@@ -100,6 +100,19 @@ textarea.krb-field {
   border-bottom: 0;
 }
 
+/* The KDC proxy URL (#671): a row under the Transport select, shown only
+   while MS-KKDCP is chosen (client/src/kerberos_panes.js,
+   wireTransportChoice()). Hidden, it takes no height, which is what keeps the
+   pages inside tests/kerberos_page_density.js's budget; the attribute rule is
+   spelled out so no later `display` on the class can show it by accident. */
+.krb-proxy-url[hidden] {
+  display: none;
+}
+
+.krb-proxy-url > .tooltip {
+  border-bottom: 0;
+}
+
 /* A checkbox and its explanation on one line. This class was used by kerberos.html,
    kerberos_tgs.html and kerberos_ap.html from the day they were written and defined
    NOWHERE — so `checkStylesheetsLoaded()` in tests/navigation.js would have failed all
