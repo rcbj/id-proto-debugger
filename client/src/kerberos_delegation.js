@@ -70,15 +70,26 @@ var msgs = require("./krb5_messages.js");
 var kcrypto = require("./krb5_crypto.js");
 var client = require("./krb5_client.js");
 var kpac = require("./krb5_pac.js");
+var keytabReader = require("./krb5_keytab.js");
+var describer = require("./krb5_describe.js");
 var panes = require("./kerberos_panes.js");
 var ophistory = require("./kerberos_history.js");
 var tickets = require("./kerberos_tickets.js");
 // NOTE: there is no Decryption keys pane on this page. Every ticket it obtains
 // shows its contents from the KDC's own report of them, which kerberos_panes.js
-// supplies to every message pane. The one thing that still needs the TARGET
-// service's key is S4U_DELEGATION_INFO inside the PAC — the only record IN a
-// ticket that a delegation happened — and renderDelegationTrail() says so
-// rather than pretending otherwise.
+// supplies to every message pane. The one thing that needs the TARGET service's
+// key is S4U_DELEGATION_INFO inside the PAC — the only record IN a ticket that
+// a delegation happened.
+//
+// THE SERVICE KEYTABS ARE THE ONE EXCEPTION, AND THEY ARE NOT A KEYS PANE
+// (#670). A constrained-delegation chain is several services, each acting with
+// its OWN ticket-granting ticket, and a service has a keytab rather than a
+// password — so driving a chain from one page means `kinit -k` per service.
+// The keytabs that does it with are held in this module's memory only, never
+// stored (a long-term key is the credential the realm rests on), and they are
+// handed to every message pane through panes.setExtraKeys(): a ticket sealed
+// for a service whose keytab is loaded opens, PAC and delegation trail
+// included, which is what a reader of a chain came to see.
 
 var el = panes.el;
 var val = panes.val;
@@ -86,6 +97,14 @@ var status = panes.status;
 
 var tgt = null;
 var evidence = null;
+
+// The loaded service keytabs, keyed by principal@REALM. Memory only.
+var serviceKeytabs = {};
+// The last S4U2Proxy result, for the "continue the chain" hand-off.
+var lastDelegated = null;
+// The last forwarded TGT and the key its KRB-CRED was sealed with, for the
+// receiving service's half of unconstrained delegation.
+var lastForwarded = null;
 
 // A cached credential comes back from JSON with its bytes as base64 and its
 // dates as strings. Revived here rather than in the cache so the cache stays a
@@ -170,6 +189,428 @@ function toEntry(result, spnText) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// THE SERVICE KEYTABS (#670).
+// ---------------------------------------------------------------------------
+
+// Every key of every loaded keytab, labelled with its principal — what the
+// message panes are handed, so a ticket for any loaded service opens.
+function allKeytabKeys() {
+  log.debug("Entering allKeytabKeys().");
+  var keys = [];
+  Object.keys(serviceKeytabs).forEach(function (id) {
+    serviceKeytabs[id].keys.forEach(function (k) {
+      keys.push({ etype: k.etype, key: k.key, label: k.label });
+    });
+  });
+  log.debug("Leaving allKeytabKeys(). " + keys.length + " key(s).");
+  return keys;
+}
+
+// The principal (no realm) of the service this page is acting as, or null.
+function actingPrincipal() {
+  log.debug("Entering actingPrincipal().");
+  if (!tgt || !tgt.client) {
+    log.debug("Leaving actingPrincipal(). No TGT.");
+    return null;
+  }
+  log.debug("Leaving actingPrincipal().");
+  return tgt.client.name.join("/");
+}
+
+// Read every chosen keytab file into serviceKeytabs, one entry per principal
+// and realm. A file that does not parse is reported and the rest still load.
+async function onKeytabFiles() {
+  log.debug("Entering onKeytabFiles().");
+  var input = el("krb_service_keytab");
+  var files = input && input.files ? Array.prototype.slice.call(input.files) :
+      [];
+  if (!files.length) {
+    log.debug("Leaving onKeytabFiles(). No files.");
+    return false;
+  }
+  var loaded = [];
+  var refused = [];
+  for (var i = 0; i < files.length; i++) {
+    var file = files[i];
+    if (file.size > keytabReader.MAX_KEYTAB_BYTES) {
+      refused.push(file.name + " (larger than " +
+          keytabReader.MAX_KEYTAB_BYTES + " bytes)");
+      continue;
+    }
+    try {
+      var bytes = new Uint8Array(await file.arrayBuffer());
+      var parsed = keytabReader.parseKeytab(bytes);
+      var byPrincipal = {};
+      (parsed.entries || []).forEach(function (e) {
+        var id = e.components.join("/") + "@" + e.realm;
+        byPrincipal[id] = { principal: e.components.join("/"),
+          realm: e.realm };
+      });
+      Object.keys(byPrincipal).forEach(function (id) {
+        var who = byPrincipal[id];
+        var keys = client.keytabKeysFor(parsed.entries, who.principal,
+            who.realm);
+        if (!keys.length) {
+          refused.push(id + " in " + file.name + " (no usable key)");
+          return;
+        }
+        serviceKeytabs[id] = {
+          id: id,
+          principal: who.principal,
+          realm: who.realm,
+          keys: keys,
+          fileName: file.name
+        };
+        loaded.push(id);
+      });
+    } catch (e) {
+      log.debug("Caught in onKeytabFiles(): " + ((e && e.message) || e));
+      refused.push(file.name + " (" + e.message + ")");
+    }
+  }
+  // The value is cleared so the same file can be chosen again after a page
+  // forgot it; the bytes are already in memory.
+  input.value = "";
+  // The fold opens once there is something in it to act with.
+  var fold = el("krb_keytab_details");
+  if (fold && loaded.length) {
+    fold.open = true;
+  }
+  renderServices();
+  status("krb_keytab_status",
+    (loaded.length ? "Loaded " + loaded.length + " service key" +
+      (loaded.length === 1 ? "" : "s") + ": " + loaded.join(", ") +
+      ". Held in this page's memory only. " : "") +
+    (refused.length ? "Not loaded: " + refused.join("; ") + "." : ""),
+    refused.length ? (loaded.length ? "krb-warn" : "krb-bad") : "krb-good");
+  await panes.rerenderMessages();
+  if (lastDelegated) {
+    await renderDelegationTrail(lastDelegated.read, lastDelegated.target);
+  }
+  log.debug("Leaving onKeytabFiles(). loaded=" + loaded.length);
+  return loaded.length > 0;
+}
+
+// The table of loaded services, the "Act as" choice and the target list.
+function renderServices() {
+  log.debug("Entering renderServices().");
+  var ids = Object.keys(serviceKeytabs).sort();
+  var acting = tgt ? msgs.principalToString(tgt.client, tgt.realm) : null;
+  var select = el("krb_acting_service");
+  if (select) {
+    var before = select.value;
+    panes.clear(select);
+    ids.forEach(function (id) {
+      var option = panes.make("option", null, id);
+      option.value = id;
+      select.appendChild(option);
+    });
+    if (ids.indexOf(before) !== -1) {
+      select.value = before;
+    } else if (acting && ids.indexOf(acting) !== -1) {
+      select.value = acting;
+    }
+  }
+  var list = el("krb_service_principals");
+  if (list) {
+    panes.clear(list);
+    ids.forEach(function (id) {
+      var option = panes.make("option");
+      option.value = serviceKeytabs[id].principal;
+      list.appendChild(option);
+    });
+  }
+  panes.disable("krb_act_as_button", !ids.length);
+  panes.disable("krb_keytab_tgt_button", !ids.length);
+  var host = el("krb_services_pane");
+  if (host) {
+    panes.clear(host);
+    if (ids.length) {
+      var table = panes.make("table", "krb-services");
+      var head = panes.make("tr");
+      ["Service", "Keys", "Keytab", ""].forEach(function (text) {
+        head.appendChild(panes.make("th", null, text));
+      });
+      table.appendChild(head);
+      ids.forEach(function (id) {
+        var svc = serviceKeytabs[id];
+        var isActing = id === acting;
+        var row = panes.make("tr", isActing ? "krb-service-acting" : null);
+        row.setAttribute("data-service", id);
+        var name = panes.make("td", "krb-mono", id);
+        name.setAttribute("data-field", "service-principal");
+        row.appendChild(name);
+        row.appendChild(panes.make("td", null, svc.keys.map(function (k) {
+          return kcrypto.etypeName(k.etype) + " (kvno " + k.kvno + ")";
+        }).join(", ")));
+        row.appendChild(panes.make("td", null, svc.fileName));
+        var mark = panes.make("td", null, isActing ? "acting" : "");
+        mark.setAttribute("data-field", "service-acting");
+        row.appendChild(mark);
+        table.appendChild(row);
+      });
+      host.appendChild(table);
+    }
+  }
+  log.debug("Leaving renderServices(). " + ids.length + " service(s).");
+}
+
+// An unexpired TGT for one principal in the ticket history, or -1.
+function heldTgtIndexFor(id) {
+  log.debug("Entering heldTgtIndexFor(). " + id);
+  var history = panes.readTicketHistory();
+  var now = Date.now();
+  for (var i = 0; i < history.length; i++) {
+    var h = history[i];
+    if (h && panes.ticketKind(h) === "TGT" && h.client === id &&
+        h.endtime && new Date(h.endtime).getTime() > now + 60000) {
+      log.debug("Leaving heldTgtIndexFor(). Row " + i + ".");
+      return i;
+    }
+  }
+  log.debug("Leaving heldTgtIndexFor(). None.");
+  return -1;
+}
+
+// Act as the chosen service: its held TGT if one is unexpired, else kinit -k.
+async function onActAs() {
+  log.debug("Entering onActAs().");
+  var id = val("krb_acting_service");
+  if (!serviceKeytabs[id]) {
+    status("krb_keytab_status", "Load the service's keytab first.",
+        "krb-bad");
+    log.debug("Leaving onActAs(). No keytab.");
+    return false;
+  }
+  var index = heldTgtIndexFor(id);
+  if (index === -1) {
+    log.debug("Leaving onActAs(). Getting a TGT.");
+    return onKeytabTgt();
+  }
+  var entry = panes.activateTicket(index, "TGT");
+  if (!entry) {
+    log.debug("Leaving onActAs(). Not activated; getting a TGT.");
+    return onKeytabTgt();
+  }
+  ophistory.note({
+    operation: ophistory.OPS.ACTIVATE,
+    principal: id,
+    detail: "Acting as " + id + " with its TGT expiring " + entry.endtime + "."
+  });
+  renderHeld();
+  tickets.refresh();
+  status("krb_keytab_status", "Acting as " + id + ", with the TGT it already " +
+      "holds (expires " + entry.endtime + "). S4U2Self and S4U2Proxy below " +
+      "are now requests " + id + " makes.", "krb-good");
+  log.debug("Leaving onActAs(). Reused a held TGT.");
+  return true;
+}
+
+// kinit -k for the chosen service: an AS exchange under its keytab key.
+async function onKeytabTgt() {
+  log.debug("Entering onKeytabTgt().");
+  var id = val("krb_acting_service");
+  var svc = serviceKeytabs[id];
+  beginDelegationOperation(ophistory.OPS.AS_KEYTAB,
+      "krb_keytab_status", id, "kinit -k, from the service's keytab.");
+  if (!svc) {
+    status("krb_keytab_status", "Load the service's keytab first.",
+        "krb-bad");
+    log.debug("Leaving onKeytabTgt(). No keytab.");
+    return false;
+  }
+  panes.saveKdcFields();
+  status("krb_keytab_status", "Asking the KDC for a TGT for " + id +
+      " with its keytab key…", "krb-pending");
+  var target = kdcTarget();
+  var result;
+  try {
+    result = await client.keytabAsExchange({
+      principal: svc.principal,
+      realm: svc.realm,
+      keys: svc.keys,
+      send: async function (bytes) {
+        log.debug("Entering send().");
+        var answer = await panes.sendToKdc(Object.assign({ message: bytes },
+            target));
+        log.debug("Leaving send().");
+        return answer.reply;
+      }
+    });
+  } catch (e) {
+    log.debug("Caught in onKeytabTgt(): " + ((e && e.message) || e));
+    status("krb_keytab_status", e.message, "krb-bad");
+    log.debug("Leaving onKeytabTgt(). Failed.");
+    return false;
+  }
+  var shown = result.second || result.first;
+  if (shown) {
+    await panes.renderMessage("krb_keytab_request_pane", "Sent",
+        shown.request, svc.keys);
+    await panes.renderMessage("krb_keytab_reply_pane", "Received",
+        shown.reply, svc.keys);
+  }
+  if (!result.tgt) {
+    status("krb_keytab_status", "No TGT for " + id + ": " + result.error +
+        (result.krbError && result.krbError.errorCode === 24
+          ? " — KDC_ERR_PREAUTH_FAILED with a keytab key means the keytab " +
+            "is stale: the account's key was changed after it was exported."
+          : ""), "krb-bad");
+    log.debug("Leaving onKeytabTgt(). Refused.");
+    return false;
+  }
+  var entry = toEntry(result.tgt, msgs.principalToString(result.tgt.service,
+      result.tgt.serviceRealm));
+  panes.saveTgt(entry);
+  panes.recordTicket(entry, "TGT");
+  renderHeld();
+  tickets.refresh();
+  status("krb_keytab_status", "Acting as " + id + ": got its TGT with the " +
+      "keytab key (" + kcrypto.etypeName(result.chosen.etype) + ", kvno " +
+      result.chosen.kvno + "). Flags: " +
+      (result.tgt.flagNames.join(", ") || "(none)") + ".", "krb-good");
+  log.debug("Leaving onKeytabTgt().");
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// EVIDENCE FROM ANY TICKET (#670).
+//
+// The evidence an S4U2Proxy presents is a ticket TO the requesting service FOR
+// the user. S4U2Self makes one; so does the user's own TGS exchange to that
+// service; and so does the previous hop's S4U2Proxy, whose result is a ticket
+// to exactly the service that makes the next hop. That last is what a chain
+// longer than one hop is made of.
+// ---------------------------------------------------------------------------
+function evidenceCandidates() {
+  log.debug("Entering evidenceCandidates().");
+  var out = [];
+  panes.readTicketHistory().forEach(function (h, i) {
+    if (h && panes.ticketKind(h) !== "TGT") {
+      out.push({ index: i, entry: h });
+    }
+  });
+  log.debug("Leaving evidenceCandidates(). " + out.length + ".");
+  return out;
+}
+
+function renderEvidenceChoices() {
+  log.debug("Entering renderEvidenceChoices().");
+  var select = el("krb_evidence_select");
+  if (!select) {
+    log.debug("Leaving renderEvidenceChoices(). No control.");
+    return;
+  }
+  var held = panes.readEvidence();
+  var acting = actingPrincipal();
+  panes.clear(select);
+  var candidates = evidenceCandidates();
+  candidates.forEach(function (c) {
+    var service = String(c.entry.service || "?");
+    var forActing = acting && service.split("@")[0] === acting;
+    var option = panes.make("option", null,
+        (c.entry.client || "?") + " → " + service + "  (" +
+        panes.ticketKind(c.entry) + (forActing ? ", for the acting service" :
+          "") + ")");
+    option.value = String(c.index);
+    if (held && held.ticket === c.entry.ticket) {
+      option.selected = true;
+    }
+    select.appendChild(option);
+  });
+  panes.disable("krb_use_evidence_button", !candidates.length);
+  log.debug("Leaving renderEvidenceChoices(). " + candidates.length + ".");
+}
+
+// Put one history row in the evidence slot, whatever kind of non-TGT ticket it
+// is. Recorded as an ACTIVATE row so the next exchange is explained.
+function useAsEvidence(index) {
+  log.debug("Entering useAsEvidence(). index=" + index);
+  var entry = panes.readTicketHistory()[index];
+  if (!entry || panes.ticketKind(entry) === "TGT") {
+    status("krb_evidence_status", "That is not a service ticket, so it " +
+        "cannot be evidence.", "krb-bad");
+    log.debug("Leaving useAsEvidence(). Not usable.");
+    return false;
+  }
+  panes.saveEvidence(entry);
+  ophistory.note({
+    operation: ophistory.OPS.ACTIVATE,
+    principal: entry.client || "",
+    detail: "The ticket to " + entry.service + " is now the evidence for " +
+        "the next S4U2Proxy."
+  });
+  renderHeld();
+  tickets.refresh();
+  var acting = actingPrincipal();
+  var forActing = acting &&
+      String(entry.service || "").split("@")[0] === acting;
+  status("krb_evidence_status", "Evidence: " + entry.client + "'s ticket to " +
+      entry.service + ". " + (forActing
+      ? "It is a ticket to the acting service, as S4U2Proxy requires."
+      : "It is NOT a ticket to the acting service (" + (acting || "none") +
+        "): the KDC reads the user out of it only when the requesting " +
+        "service is the one it was issued to, so act as " +
+        String(entry.service || "").split("@")[0] + " first."),
+      forActing ? "krb-good" : "krb-warn");
+  log.debug("Leaving useAsEvidence().");
+  return true;
+}
+
+function onUseEvidence() {
+  log.debug("Entering onUseEvidence().");
+  var index = parseInt(val("krb_evidence_select"), 10);
+  if (isNaN(index)) {
+    status("krb_evidence_status", "No ticket is chosen.", "krb-bad");
+    log.debug("Leaving onUseEvidence(). Nothing chosen.");
+    return false;
+  }
+  log.debug("Leaving onUseEvidence().");
+  return useAsEvidence(index);
+}
+
+// The next hop in one press: the ticket just obtained is the evidence, and
+// the service it is for — if its keytab is loaded — becomes the acting one.
+async function onHandoff() {
+  log.debug("Entering onHandoff().");
+  if (!lastDelegated) {
+    status("krb_handoff_status", "Run S4U2Proxy first.", "krb-bad");
+    log.debug("Leaving onHandoff(). Nothing to hand on.");
+    return false;
+  }
+  panes.saveEvidence(lastDelegated.entry);
+  var next = lastDelegated.target + "@" + (lastDelegated.read.serviceRealm ||
+      lastDelegated.read.realm);
+  var hasKeytab = !!serviceKeytabs[next];
+  if (hasKeytab) {
+    panes.setVal("krb_acting_service", next);
+    var acted = await onActAs();
+    if (!acted) {
+      status("krb_handoff_status", "The ticket is the evidence now, but " +
+          next + " could not get its TGT; see above.", "krb-bad");
+      log.debug("Leaving onHandoff(). No TGT for the next service.");
+      return false;
+    }
+  }
+  renderHeld();
+  tickets.refresh();
+  ophistory.note({
+    operation: ophistory.OPS.ACTIVATE,
+    principal: lastDelegated.entry.client || "",
+    detail: "Handed to " + next + " as the evidence for its next S4U2Proxy."
+  });
+  panes.setVal("krb_deleg_target", "");
+  status("krb_handoff_status", hasKeytab
+    ? "Now acting as " + next + ", with the ticket it received as the " +
+      "evidence. Name the next service and press S4U2Proxy."
+    : "The ticket is the evidence now. Load " + next + "'s keytab and act " +
+      "as it before the next S4U2Proxy: the request must come from the " +
+      "service the ticket is for.", hasKeytab ? "krb-good" : "krb-warn");
+  log.debug("Leaving onHandoff().");
+  return true;
+}
+
 function renderHeld() {
   log.debug("Entering renderHeld().");
   panes.enforceStoragePreference();
@@ -178,13 +619,15 @@ function renderHeld() {
 
   var host = el("krb_held_pane");
   if (!host) {
+    log.debug("Leaving renderHeld(). No pane.");
     return;
   }
   panes.clear(host);
   if (!tgt) {
     host.appendChild(panes.make("p", "krb-note",
-      "No ticket-granting ticket is held. Get one on the Kerberos AS page " +
-          "first — and note WHOSE " +
+      "No ticket-granting ticket is held. Load a service keytab above and " +
+          "act as that service, or get one on the Kerberos AS page — and " +
+          "note WHOSE " +
       "it should be: S4U2Self is a request a SERVICE makes, so for that half " +
           "the TGT wanted here " +
       "is the service account's own (authenticate as " +
@@ -215,11 +658,14 @@ function renderHeld() {
     panes.clear(evidenceHost);
     if (!evidence) {
       evidenceHost.appendChild(panes.make("p", "krb-note",
-        "No S4U2Self evidence ticket is held. Obtain one below to enable " +
+        "No evidence ticket is held. Obtain one with S4U2Self above, or " +
+            "choose a ticket the acting service received to enable " +
             "S4U2Proxy."));
     } else {
-      panes.renderTicketPane("krb_evidence_pane", panes.readEvidence(),
-        "The evidence ticket (from S4U2Self)");
+      var held = panes.readEvidence();
+      panes.renderTicketPane("krb_evidence_pane", held,
+        "The evidence ticket (" + (panes.ticketKind(held) === "evidence"
+          ? "from S4U2Self" : "a ticket the service received") + ")");
       var evForwardable = (evidence.flagNames ||
           []).indexOf("forwardable") !== -1;
       evidenceHost.appendChild(panes.make("p", evForwardable ? "krb-note" :
@@ -237,6 +683,8 @@ function renderHeld() {
     }
   }
   panes.disable("krb_s4u2proxy_button", !tgt || !evidence);
+  renderServices();
+  renderEvidenceChoices();
   log.debug("Leaving renderHeld(). tgt=" + !!tgt + ", evidence=" + !!evidence);
 }
 
@@ -269,7 +717,9 @@ function kdcTarget() {
   return {
     host: val("krb_kdc_host").trim(),
     port: parseInt(val("krb_kdc_port"), 10) || 88,
-    transport: val("krb_transport") || "tcp"
+    transport: val("krb_transport") || "tcp",
+    // MS-KKDCP (#671); used only when the transport is "kkdcp".
+    kdcProxyUrl: val("krb_kdc_proxy_url").trim()
   };
 }
 
@@ -510,8 +960,9 @@ async function onS4u2Proxy() {
           ", classic."));
   if (!tgt || !evidence) {
     status("krb_s4u2proxy_status",
-      "This needs both the service's own TGT and an evidence ticket from " +
-          "S4U2Self.", "krb-bad");
+      "This needs both the service's own TGT and an evidence ticket — " +
+          "from S4U2Self, or a ticket the service received.", "krb-bad");
+    log.debug("Leaving onS4u2Proxy(). Missing TGT or evidence.");
     return false;
   }
   var targetText = val("krb_deleg_target").trim();
@@ -595,9 +1046,14 @@ async function onS4u2Proxy() {
     return false;
   }
 
-  var delegated = toEntry(read, targetText);
+  var delegated = toEntry(read, msgs.principalToString(target,
+      read.serviceRealm || read.realm));
   panes.saveServiceTicket(delegated);
   panes.recordTicket(delegated, "delegated");
+  lastDelegated = { read: read, target: targetText, entry: delegated };
+  panes.disable("krb_handoff_button", false);
+  status("krb_handoff_status", "");
+  renderEvidenceChoices();
   tickets.refresh();
   await renderDelegationTrail(read, targetText);
 
@@ -618,11 +1074,11 @@ async function onS4u2Proxy() {
 // anything being asked of the reader — the S4U2Proxy reply pane shows its
 // flags, session key, principals and times out of the KDC's own report — and
 // this one field is the exception, because it lives in the PAC and the PAC
-// exists only inside the ciphertext. So the note says which part is missing and
-// why, and names the page that can open it for a reader who holds the target
-// service's key. It does not ask for a key here: there is nowhere on this page
-// to put one, deliberately, since the four exchanges above are what this page
-// is for.
+// exists only inside the ciphertext, under the TARGET service's key. A client
+// never holds that; this page does when the target's keytab is loaded (#670),
+// because the next hop of a chain is that service — and then the summary is
+// drawn here, with the stable hooks a recorder points at
+// (`data-section="delegation-summary"`, `data-field="s4u-target"`, …).
 async function renderDelegationTrail(read, targetText) {
   log.debug("Entering renderDelegationTrail().");
   var host = el("krb_trail_pane");
@@ -633,20 +1089,30 @@ async function renderDelegationTrail(read, targetText) {
   panes.clear(host);
   host.appendChild(panes.make("p", "krb-note",
     "The delegated ticket names " + msgs.principalToString(read.client) +
-        " and nothing else: the " +
-    "service that requested it is not in the ticket at all. The one record " +
-        "is " +
-    "S4U_DELEGATION_INFO inside the PAC — which is encrypted under " +
-        targetText + "'s own key, " +
-    "and a client never holds that: this page is the client here."));
-  host.appendChild(panes.make("p", "krb-note",
-    "Everything else the ticket says is in the reply pane above already, on " +
-    "the KDC's own word — it repeats the ticket's flags, session key, both " +
-    "principals and all four times to the client, and this page kept them. " +
-    "The delegation trail is the single field it does not repeat. To read " +
-    "that, take the ticket to the Kerberos Decoder page with " + targetText +
-    "'s key, password and salt, or keytab; nothing else opens a PAC."));
-  log.debug("Leaving renderDelegationTrail().");
+        " and nothing else: the service that requested it is not in its " +
+        "cname at all. The one record is S4U_DELEGATION_INFO inside the PAC, " +
+        "encrypted under " + targetText + "'s own key. Everything else the " +
+        "ticket says is in the reply pane above already, on the KDC's own " +
+        "word: it repeats the flags, session key, principals and times to " +
+        "the client."));
+  var summary;
+  try {
+    summary = await describer.describeDelegatedTicket(read.ticket,
+        allKeytabKeys());
+  } catch (e) {
+    log.debug("Caught in renderDelegationTrail(): " + ((e && e.message) || e));
+    host.appendChild(panes.make("p", "krb-warn",
+        "The ticket could not be read: " + e.message));
+    log.debug("Leaving renderDelegationTrail(). Failed.");
+    return;
+  }
+  panes.renderSection(host, summary.section, 0);
+  if (!summary.opened) {
+    host.appendChild(panes.make("p", "krb-note",
+      "Load " + targetText + "'s keytab above to read the trail here; the " +
+      "Kerberos Decoder page opens it too, with that key."));
+  }
+  log.debug("Leaving renderDelegationTrail(). opened=" + summary.opened);
 }
 
 // ---------------------------------------------------------------------------
@@ -830,6 +1296,10 @@ async function onForward() {
     return false;
   }
 
+  lastForwarded = { credential: credential, key: subkey, read: read };
+  panes.disable("krb_forwarded_use_button", false);
+  status("krb_forwarded_use_status", "");
+
   // Shown as a KRB-CRED in its own right, decodable with the key beside it.
   await panes.renderMessage("krb_krbcred_pane", "KRB-CRED (the delegated " +
       "credential)", credential,
@@ -878,7 +1348,52 @@ async function onForward() {
   return true;
 }
 
+// The RECEIVING service's half of unconstrained delegation (#670): open the
+// KRB-CRED with the key it was sealed under and hold the user's forwarded TGT
+// as this page's TGT. Every request after this is made AS THE USER, by
+// whoever holds these bytes — which is the point the video makes.
+async function onUseForwarded() {
+  log.debug("Entering onUseForwarded().");
+  if (!lastForwarded) {
+    status("krb_forwarded_use_status", "Get a forwarded TGT first.",
+        "krb-bad");
+    log.debug("Leaving onUseForwarded(). Nothing forwarded.");
+    return false;
+  }
+  var opened;
+  try {
+    opened = await client.readDelegatedCredential({
+      bytes: lastForwarded.credential,
+      key: lastForwarded.key
+    });
+  } catch (e) {
+    log.debug("Caught in onUseForwarded(): " + ((e && e.message) || e));
+    status("krb_forwarded_use_status", "The KRB-CRED did not open: " +
+        e.message, "krb-bad");
+    log.debug("Leaving onUseForwarded(). Did not open.");
+    return false;
+  }
+  var entry = toEntry(opened, msgs.principalToString(opened.service,
+      opened.serviceRealm || opened.realm));
+  panes.saveTgt(entry);
+  panes.recordTicket(entry, "TGT");
+  renderHeld();
+  tickets.refresh();
+  ophistory.note({
+    operation: ophistory.OPS.ACTIVATE,
+    principal: entry.client || "",
+    detail: "The forwarded TGT, opened from the KRB-CRED, is now held."
+  });
+  status("krb_forwarded_use_status", "Holding " + entry.client + "'s " +
+      "forwarded TGT, flags [" + (entry.flags || []).join(", ") + "]. The " +
+      "TGS page can now reach any service as " + entry.client + ".",
+      "krb-good");
+  log.debug("Leaving onUseForwarded().");
+  return true;
+}
+
 function onForgetEvidence() {
+  log.debug("Entering onForgetEvidence().");
   panes.forgetEvidence();
   renderHeld();
   // The ticket is still in the history — this discards the live slot, not the
@@ -891,6 +1406,7 @@ function onForgetEvidence() {
   });
   status("krb_s4u2self_status", "The evidence ticket has been discarded.",
       "krb-note");
+  log.debug("Leaving onForgetEvidence().");
 }
 
 function wire() {
@@ -927,15 +1443,40 @@ function wire() {
     slots: ["TGT", "evidence"],
     onActivate: function () {
       renderHeld();
+    },
+    // A service or delegated ticket goes in the evidence slot from here: the
+    // next hop of a chain presents the ticket its service received (#670).
+    onUseAsEvidence: function (index) {
+      useAsEvidence(index);
     }
   });
+  // Every message pane opens tickets for the services whose keytabs are
+  // loaded: the PAC, and the delegation trail in it, come into view.
+  panes.setExtraKeys(function () {
+    return allKeytabKeys();
+  });
+  var keytabInput = el("krb_service_keytab");
+  if (keytabInput) {
+    keytabInput.addEventListener("change", function () {
+      Promise.resolve()
+        .then(onKeytabFiles)
+        .catch(function (e) {
+          log.error("krb_service_keytab failed: " + (e.stack || e.message));
+        });
+    });
+  }
   ophistory.mount("krb_operation_history", "krb_clear_operations_button");
   var wiring = [
     ["krb_s4u2self_button", onS4u2Self],
     ["krb_s4u2proxy_button", onS4u2Proxy],
     ["krb_renew_button", onRenew],
     ["krb_forward_button", onForward],
-    ["krb_forget_evidence_button", onForgetEvidence]
+    ["krb_forget_evidence_button", onForgetEvidence],
+    ["krb_act_as_button", onActAs],
+    ["krb_keytab_tgt_button", onKeytabTgt],
+    ["krb_use_evidence_button", onUseEvidence],
+    ["krb_handoff_button", onHandoff],
+    ["krb_forwarded_use_button", onUseForwarded]
   ];
   wiring.forEach(function (pair) {
     var button = el(pair[0]);
@@ -963,4 +1504,8 @@ if (typeof window !== "undefined" && window.document) {
   }
 }
 
-module.exports = { revive: revive, toEntry: toEntry };
+module.exports = {
+  revive: revive,
+  toEntry: toEntry,
+  evidenceCandidates: evidenceCandidates
+};

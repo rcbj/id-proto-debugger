@@ -7,7 +7,9 @@
 // (RFC 4178) HTTP exchange and a limits document. Kerberos is DER over TCP
 // and UDP port 88, so a browser cannot reach a KDC: the api is a guarded
 // byte relay (api/krb5_relay.js, api/krb5_frame.js) rather than a proxy of
-// anything HTTP-shaped. See docs/v0.9.5/kerberos.md and docs/v0.9.5/spnego.md.
+// anything HTTP-shaped — except for its third transport, MS-KKDCP, which is
+// an HTTPS POST to a KDC proxy (api/krb5_kkdcp.js, #671). See
+// docs/v0.9.5/kerberos.md and docs/v0.9.5/spnego.md.
 //
 // THE THREE OUTCOMES, which every answer below keeps apart:
 //
@@ -64,8 +66,26 @@ model KdcRequest {
   @checkedInCode("api/krb5_relay.js: parsed as an integer (EKRB5NOPORT), and in krb5AllowedPorts (EKRB5PORTNOTALLOWED)")
   port?: int64 | string | null;
 
-  /** "udp" is UDP; anything else, or nothing, is TCP. */
+  /**
+   * "udp" is UDP; "kkdcp" is MS-KKDCP, the KDC Proxy over HTTPS, to
+   * kdcProxyUrl; anything else, or nothing, is TCP. Over MS-KKDCP the
+   * target is the URL: host and port are not used.
+   */
   transport?: string | null;
+
+  /** MS-KKDCP only: the KDC proxy's URL (https://kdc.example/KdcProxy). */
+  @checkedInCode("api/krb5_kkdcp.js: required for kkdcp, an absolute https URL with no user name or password (EKRB5KKDCPURL); the outbound address policy and limits, as on every caller-named fetch (EBLOCKEDADDRESS)")
+  kdcProxyUrl?: string | null;
+
+  /** MS-KKDCP only: the realm, sent as the envelope's target-domain. */
+  @checkedInCode("api/krb5_kkdcp.js: required for kkdcp, printable ASCII of at most 255 characters (EKRB5NOREALM)")
+  realm?: string | null;
+
+  /**
+   * MS-KKDCP only. Only false, or the string "false", turns off certificate
+   * checks.
+   */
+  sslValidate?: boolean | string | null;
 }
 
 /** An AP-REQ to present to a Kerberos service. */
@@ -141,10 +161,13 @@ model RelayTarget {
   host: string;
   address: string;
   port: int32;
-  transport: "tcp" | "udp";
+  transport: "tcp" | "udp" | "kkdcp";
 
   /** False when the host was an address literal. */
   resolved: boolean;
+
+  /** MS-KKDCP only: the KDC proxy's URL. */
+  url?: string;
 }
 
 model RelayTiming {

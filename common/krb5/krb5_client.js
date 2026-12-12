@@ -861,7 +861,282 @@ async function readDelegatedCredential(options) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// THE AS EXCHANGE FROM A KEYTAB — what `kinit -k` does (#670).
+//
+// A SERVICE in a delegation chain authenticates with the long-term key its
+// keytab holds, not with a password: it has none a person ever typed. Every hop
+// of a constrained-delegation chain is made by a different service with ITS OWN
+// TGT, so a page that could only turn a password into a TGT could not drive a
+// chain longer than one hop. This is the keytab half, with no DOM, so
+// tests/krb5_keytab_as_exchange.js drives it with no browser and no KDC.
+//
+// It is the same two round trips the AS page shows by hand: a bare AS-REQ whose
+// KDC_ERR_PREAUTH_REQUIRED names the encryption types the KDC holds keys in
+// (PA-ETYPE-INFO2), then PA-ENC-TIMESTAMP under the keytab's key for the first
+// of those it ALSO holds. The salt in ETYPE-INFO2 is not needed — a keytab
+// carries the derived key, not the password — which is the whole difference
+// from the password route. A KDC that issues with no pre-authentication is
+// answered with that one reply and reported.
+//
+// `send(bytes)` is the caller's transport, returning the reply's bytes: the
+// page passes the api relay, a test passes a KDC of its own.
+// ---------------------------------------------------------------------------
+
+// The keytab keys for ONE principal, strongest first. Matched on the
+// components and the realm, case-sensitively for the components (Kerberos
+// names are) and case-insensitively for the realm, which keytab tools are
+// known to write in either case.
+function keytabKeysFor(entries, principal, realm) {
+  log.debug("Entering keytabKeysFor(). " + principal);
+  var wanted = String(principal || "");
+  var order = kcrypto.DEFAULT_ETYPE_PREFERENCE;
+  var found = (entries || []).filter(function (e) {
+    if (!e || !e.supported) {
+      return false;
+    }
+    if (e.components.join("/") !== wanted) {
+      return false;
+    }
+    return !realm || String(e.realm).toUpperCase() ===
+        String(realm).toUpperCase();
+  });
+  // The highest kvno of each etype wins: a keytab after a password change
+  // holds the old key beside the new one, and the KDC holds only the new.
+  var best = {};
+  found.forEach(function (e) {
+    if (!best[e.etype] || e.kvno > best[e.etype].kvno) {
+      best[e.etype] = e;
+    }
+  });
+  var keys = Object.keys(best).map(function (k) {
+    return best[k];
+  }).sort(function (a, b) {
+    var ia = order.indexOf(a.etype);
+    var ib = order.indexOf(b.etype);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  }).map(function (e) {
+    return {
+      etype: e.etype,
+      key: e.key,
+      kvno: e.kvno,
+      label: "the keytab key of " + e.principal + " (kvno " + e.kvno +
+          ", " + e.etypeName + ")"
+    };
+  });
+  log.debug("Leaving keytabKeysFor(). " + keys.length + " key(s).");
+  return keys;
+}
+
+// The client name an AS-REQ carries for a principal typed as text. A service
+// principal (`HTTP/webapp1.example.com`) is several components and is named
+// as a service host; a user is one component.
+function asClientName(principal) {
+  log.debug("Entering asClientName().");
+  var parts = String(principal).split("/");
+  log.debug("Leaving asClientName().");
+  return {
+    type: parts.length > 1 ? msgs.NAME_TYPE.SRV_HST :
+        msgs.NAME_TYPE.PRINCIPAL,
+    name: parts
+  };
+}
+
+function buildKeytabAsReq(opts, padata, nonce, etypes) {
+  log.debug("Entering buildKeytabAsReq().");
+  var now = opts.now || new Date();
+  var request = msgs.encKdcReq({
+    msgType: msgs.MSG_TYPE.AS_REQ,
+    padata: (padata || []).concat([{
+      type: msgs.PA_TYPE.PAC_REQUEST,
+      value: msgs.encPaPacRequest(opts.includePac !== false)
+    }]),
+    reqBody: {
+      kdcOptions: opts.kdcOptions || [msgs.KDC_OPTION.FORWARDABLE,
+          msgs.KDC_OPTION.RENEWABLE],
+      cname: asClientName(opts.principal),
+      realm: opts.realm,
+      sname: { type: msgs.NAME_TYPE.SRV_INST, name: ["krbtgt", opts.realm] },
+      till: new Date(now.getTime() + 10 * 3600 * 1000),
+      rtime: new Date(now.getTime() + 7 * 24 * 3600 * 1000),
+      nonce: nonce,
+      etypes: etypes
+    }
+  });
+  log.debug("Leaving buildKeytabAsReq(). bytes=" + request.length);
+  return request;
+}
+
+// Open an AS-REP with a key from the keytab (key usage 3) and hand back the
+// TGT in readTgsRep()'s shape, so every caller that spends a TGT can spend this
+// one without knowing where it came from.
+async function readKeytabAsRep(reply, key, nonce) {
+  log.debug("Entering readKeytabAsRep().");
+  var response = msgs.readKdcResponse(reply);
+  if (response.kind === "KRB-ERROR") {
+    log.debug("Leaving readKeytabAsRep(). " + response.error.error.name);
+    return { ok: false, error: response.error };
+  }
+  if (response.kind !== "AS-REP") {
+    log.debug("Leaving readKeytabAsRep(). Not an AS-REP.");
+    throw new Error("krb5: expected an AS-REP, the KDC answered " +
+        response.kind);
+  }
+  var rep = response.rep;
+  if (rep.encPart.etype !== key.etype) {
+    log.debug("Leaving readKeytabAsRep(). Etype mismatch.");
+    throw new Error("krb5: the AS-REP's enc-part is " +
+        kcrypto.etypeName(rep.encPart.etype) + " and the keytab key used " +
+        "to pre-authenticate is " + kcrypto.etypeName(key.etype) + ". The " +
+        "KDC encrypts the reply under the key the client proved, so this is " +
+        "not an answer to that proof.");
+  }
+  var plain = await kcrypto.etypeById(key.etype).decrypt(key.key,
+      kcrypto.KEY_USAGE.AS_REP_ENCPART, rep.encPart.cipher);
+  var part = msgs.readEncKdcRepPart(plain);
+  if (nonce !== undefined && part.nonce !== nonce) {
+    log.debug("Leaving readKeytabAsRep(). Nonce mismatch.");
+    throw new Error("krb5: the AS-REP's nonce is " + part.nonce + " but the " +
+        "request sent " + nonce + ". This is not an answer to that request " +
+        "and may be a replay.");
+  }
+  log.debug("Leaving readKeytabAsRep().");
+  return {
+    ok: true,
+    openedWith: key.label || "the keytab key (key usage 3)",
+    ticket: rep.ticket,
+    sessionKey: part.key.key,
+    etype: part.key.etype,
+    client: rep.cname,
+    realm: rep.crealm,
+    service: part.sname,
+    serviceRealm: part.srealm,
+    flags: part.flags,
+    flagNames: msgs.ticketFlagNames(part.flags),
+    authtime: part.authtime,
+    starttime: part.starttime,
+    endtime: part.endtime,
+    renewTill: part.renewTill,
+    encPart: part,
+    bytes: replyBytes(rep, plain)
+  };
+}
+
+// The whole exchange. Answers a record of both round trips rather than a TGT
+// or a throw, because the page shows what each one said.
+//
+// options: { send, principal, realm, keys (keytabKeysFor()'s output),
+//            kdcOptions, includePac, now }
+async function keytabAsExchange(options) {
+  log.debug("Entering keytabAsExchange(). " + (options || {}).principal);
+  var opts = options || {};
+  if (typeof opts.send !== "function") {
+    throw new Error("krb5: keytabAsExchange needs a send(bytes) transport");
+  }
+  var keys = opts.keys || [];
+  if (!keys.length) {
+    log.debug("Leaving keytabAsExchange(). No keys.");
+    throw new Error("krb5: the keytab holds no key this client can use for " +
+        opts.principal + "@" + opts.realm + " — check the principal and the " +
+        "realm it was exported for, and that it carries an AES or RC4 key");
+  }
+  var etypes = keys.map(function (k) {
+    return k.etype;
+  });
+  var out = { first: null, second: null, chosen: null, tgt: null,
+    error: null };
+
+  var firstNonce = randomNonce();
+  var firstRequest = buildKeytabAsReq(opts, [], firstNonce, etypes);
+  var firstReply = await opts.send(firstRequest);
+  out.first = { request: firstRequest, reply: firstReply };
+  var bare = msgs.readKdcResponse(firstReply);
+  if (bare.kind === "AS-REP") {
+    // Issued with no pre-authentication. Still a TGT, under the first key.
+    var direct = keys.filter(function (k) {
+      return k.etype === bare.rep.encPart.etype;
+    })[0];
+    if (!direct) {
+      out.error = "the KDC issued a TGT with no pre-authentication, under " +
+          kcrypto.etypeName(bare.rep.encPart.etype) + ", which the keytab " +
+          "holds no key for";
+      log.debug("Leaving keytabAsExchange(). " + out.error);
+      return out;
+    }
+    out.chosen = direct;
+    out.tgt = await readKeytabAsRep(firstReply, direct, firstNonce);
+    log.debug("Leaving keytabAsExchange(). No pre-authentication asked.");
+    return out;
+  }
+  if (bare.kind !== "KRB-ERROR") {
+    out.error = "the KDC answered a bare AS-REQ with " + bare.kind;
+    log.debug("Leaving keytabAsExchange(). " + out.error);
+    return out;
+  }
+  var err = bare.error;
+  if (err.errorCode !== 25) {
+    out.error = err.error.name + " (" + err.errorCode + ")" +
+        (err.eText ? " — " + err.eText : "");
+    out.krbError = err;
+    log.debug("Leaving keytabAsExchange(). Refused: " + out.error);
+    return out;
+  }
+  var info2 = (err.eDataPaData || []).filter(function (pa) {
+    return pa.type === msgs.PA_TYPE.ETYPE_INFO2;
+  })[0];
+  var offered = info2 ? msgs.readEtypeInfo2(info2.value).map(function (i) {
+    return i.etype;
+  }) : etypes;
+  var chosen = keys.filter(function (k) {
+    return offered.indexOf(k.etype) !== -1;
+  })[0];
+  if (!chosen) {
+    out.error = "the KDC holds keys for " + offered.map(kcrypto.etypeName)
+        .join(", ") + " and the keytab for " + etypes.map(kcrypto.etypeName)
+        .join(", ") + " — none in common";
+    log.debug("Leaving keytabAsExchange(). " + out.error);
+    return out;
+  }
+  out.chosen = chosen;
+  var profile = kcrypto.etypeById(chosen.etype);
+  var stamp = msgs.encPaEncTsEnc(opts.now || new Date(), 0);
+  var padata = [{
+    type: msgs.PA_TYPE.ENC_TIMESTAMP,
+    value: msgs.encEncryptedData({
+      etype: chosen.etype,
+      // No kvno: MIT and Windows send none in PA-ENC-TIMESTAMP, and a KDC
+      // that compared one would refuse a keytab exported before a rekey.
+      // Key usage 1: anything else is a well-formed proof the KDC reports as
+      // a wrong password.
+      cipher: await profile.encrypt(chosen.key,
+          kcrypto.KEY_USAGE.AS_REQ_PA_ENC_TIMESTAMP, stamp)
+    })
+  }];
+  var nonce = randomNonce();
+  var request = buildKeytabAsReq(opts, padata, nonce, [chosen.etype]
+      .concat(etypes.filter(function (e) {
+        return e !== chosen.etype;
+      })));
+  var reply = await opts.send(request);
+  out.second = { request: request, reply: reply };
+  var read = await readKeytabAsRep(reply, chosen, nonce);
+  if (!read.ok) {
+    out.error = read.error.error.name + " (" + read.error.errorCode + ")" +
+        (read.error.eText ? " — " + read.error.eText : "");
+    out.krbError = read.error;
+    log.debug("Leaving keytabAsExchange(). Refused: " + out.error);
+    return out;
+  }
+  out.tgt = read;
+  log.debug("Leaving keytabAsExchange(). TGT for " +
+      msgs.principalToString(read.client, read.realm));
+  return out;
+}
+
 module.exports = {
+  keytabKeysFor: keytabKeysFor,
+  keytabAsExchange: keytabAsExchange,
+  readKeytabAsRep: readKeytabAsRep,
   buildTgsReq: buildTgsReq,
   buildS4u2SelfReq: buildS4u2SelfReq,
   buildS4u2ProxyReq: buildS4u2ProxyReq,

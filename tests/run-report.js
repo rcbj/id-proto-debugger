@@ -2365,6 +2365,18 @@ function buildJobs() {
     env: {},
   });
 
+  // The delegation page's multi-hop chain, the protocol half (#670): a
+  // service's own TGT from its keytab (kinit -k) against a KDC written in the
+  // test, an S4U2Proxy result presented byte for byte as the next hop's
+  // evidence, and S4U_DELEGATION_INFO rendered with the stable data-field
+  // names a recorder points at (s4u-target, s4u-transited-0 oldest first,
+  // pac-user, pac-requestor-sid). Node only, never skipped.
+  jobs.push({
+    name: "Kerberos delegation chain (kinit -k, chained S4U2Proxy evidence, S4U_DELEGATION_INFO fields)",
+    script: "krb5_delegation_chain.js",
+    env: {},
+  });
+
   // The Kerberos Decoder PAGE (client/public/kerberos_decoder.html). The content
   // it shows is already covered without a browser by krb5_describe_output.js, so
   // this job covers only what needs one:
@@ -2621,6 +2633,17 @@ function buildJobs() {
   jobs.push({
     name: "Kerberos relay (address policy on raw sockets, port allowlist, pre-flight, limits)",
     script: "api_krb5_relay.js",
+    env: {},
+  });
+
+  // MS-KKDCP, the relay's third transport (#671): the KDC-PROXY-MESSAGE
+  // envelope against hand-worked DER, an exchange with an in-process https
+  // KDC proxy, the shared address guard refusing loopback, the http and size
+  // refusals, the reply checks TCP runs, and twenty concurrent calls each
+  // getting its own reply. Node only, never skipped.
+  jobs.push({
+    name: "Kerberos relay over MS-KKDCP (envelope, outbound policy, reply checks, concurrency)",
+    script: "api_krb5_kkdcp.js",
     env: {},
   });
 
@@ -5636,6 +5659,20 @@ function buildJobs() {
     name: "WS-Trust XPath maps on the pages: controls, migration, save " +
           "and reload, builder dialog, Protection Checks, develop's page",
     script: "wstrust_xpath_page.js",
+    env: {},
+  });
+
+  // THE WS-TRUST RESPONSE PAGE'S TOKEN DETAILS AND THE NEXT HOP (#669): the
+  // Delegation section (SAML 2.0's Delegation Restriction oldest first, SAML
+  // 1.1's delegates attribute, a JWT's nested act), the data-field /
+  // data-claim hooks a demonstration points at, and "Use as next
+  // OnBehalfOf" / "Use as next ActAs" carrying the issued token byte for
+  // byte into the request page. Node only: iya-sts-shaped fixtures and the
+  // two real pages in jsdom.
+  jobs.push({
+    name: "WS-Trust token details and chaining: delegation section, " +
+          "DOM hooks, Use as next OnBehalfOf / ActAs",
+    script: "wstrust_delegation_details.js",
     env: {},
   });
 

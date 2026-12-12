@@ -57,6 +57,9 @@ var KEYS = {
   KDC_HOST: "krb_kdc_host",
   KDC_PORT: "krb_kdc_port",
   TRANSPORT: "krb_transport",
+  // MS-KKDCP (#671): the KDC proxy's https URL, used when TRANSPORT is
+  // "kkdcp" and ignored otherwise.
+  KDC_PROXY_URL: "krb_kdc_proxy_url",
   PRINCIPAL: "krb_principal",
   ETYPES: "krb_etypes",
   SAVE_CCACHE: "krb_save_ccache",
@@ -134,11 +137,39 @@ function status(id, text, cls) {
 // ---------------------------------------------------------------------------
 // Rendering.
 // ---------------------------------------------------------------------------
+// THE STABLE HOOKS (#670). A row the describer named carries `data-field`
+// on the row and on its value, and a flags row also renders one chip per flag
+// with `data-field="flag-<name>"` — so a test, or the recorder of a demo
+// video, can point at the cname or at `forwardable` without reading the
+// label, which is prose. A section carries `data-section` (renderSection()
+// below). The names are the describer's and are listed in
+// docs/v0.9.5/kerberos.md. No Entering/Leaving pair here or in renderTable()
+// and renderSection(): a PAC-bearing TGS-REP is several hundred rows, and the
+// pair per row would be the whole log.
 function renderRow(table, r) {
   var tr = make("tr");
+  if (r.field) {
+    tr.setAttribute("data-field-row", r.field);
+  }
   tr.appendChild(make("td", "krb-name", r.name));
   var cell = make("td", "krb-value");
-  cell.appendChild(make("span", "krb-mono", r.value));
+  var value = make("span", "krb-mono", r.value);
+  if (r.field) {
+    value.setAttribute("data-field", r.field);
+  }
+  cell.appendChild(value);
+  if (r.flagList && r.flagList.length) {
+    var chips = make("div", "krb-flags");
+    r.flagList.forEach(function (name) {
+      var marked = name === "forwardable" || name === "ok-as-delegate" ||
+          name === "forwarded";
+      var chip = make("span", "krb-flag" + (marked ? " krb-flag-key" : ""),
+          name);
+      chip.setAttribute("data-field", "flag-" + name);
+      chips.appendChild(chip);
+    });
+    cell.appendChild(chips);
+  }
   if (r.note) cell.appendChild(make("div", "krb-note", r.note));
   tr.appendChild(cell);
   table.appendChild(tr);
@@ -153,6 +184,9 @@ function renderTable(host, rows) {
 
 function renderSection(host, section, depth) {
   var pane = make("div", "krb-section krb-depth-" + Math.min(depth || 0, 3));
+  if (section.hook) {
+    pane.setAttribute("data-section", section.hook);
+  }
   pane.appendChild(make("h4", "krb-section-title", section.title));
   if (section.note) pane.appendChild(make("p", "krb-section-note",
       section.note));
@@ -598,12 +632,28 @@ async function post(path, body) {
 
 async function sendToKdc(options) {
   log.debug("Entering sendToKdc().");
-  var body = await post("/krb5/kdc", {
+  var transport = options.transport || "tcp";
+  var request = {
     host: options.host,
     port: options.port,
-    transport: options.transport || "tcp",
+    transport: transport,
     message: bytesToB64(options.message)
-  });
+  };
+  if (transport === "kkdcp") {
+    // MS-KKDCP goes to a URL, and its envelope names the realm. A page that
+    // does not pass them has them in its fields, which every page with the
+    // transport choice does. The api does not use host over MS-KKDCP, but
+    // still requires it, so the proxy's host name stands in when the KDC
+    // host field is empty.
+    request.kdcProxyUrl = (options.kdcProxyUrl !== undefined ?
+      String(options.kdcProxyUrl) : val(KEYS.KDC_PROXY_URL)).trim();
+    request.realm = (options.realm !== undefined ? String(options.realm) :
+      val(KEYS.REALM)).trim();
+    if (!request.host) {
+      request.host = hostOfUrl(request.kdcProxyUrl) || "kdc-proxy";
+    }
+  }
+  var body = await post("/krb5/kdc", request);
   log.debug("Leaving sendToKdc(). reply=" + body.replyMessage);
   return {
     reply: b64ToBytes(body.reply),
@@ -772,13 +822,14 @@ function enforceStoragePreference() {
 
 // A ticket, as a row list. Shared so the three pages describe one the same way.
 function ticketRows(entry) {
-  log.debug("Leaving ticketRows().");
   log.debug("Entering ticketRows().");
+  log.debug("Leaving ticketRows().");
   return [
-    { name: "client", value: entry.client, note: null },
+    { name: "client", value: entry.client, note: null, field: "cname" },
     {
       name: "service",
       value: entry.service,
+      field: "sname",
       note: entry.isTgt
         ? "a TGT is a ticket for krbtgt; the TGS exchange spends it on a " +
             "service ticket"
@@ -787,6 +838,8 @@ function ticketRows(entry) {
     {
       name: "flags",
       value: (entry.flags || []).join(", ") || "(none)",
+      field: "flags",
+      flagList: (entry.flags || []).slice(),
       note: (entry.flags || []).indexOf("ok-as-delegate") !== -1
         ? "ok-as-delegate: the KDC is telling the client this service may be " +
             "trusted with " +
@@ -836,6 +889,7 @@ function renderTicketPane(hostId, entry, title, emptyText) {
     return;
   }
   var pane = make("div", "krb-section");
+  pane.setAttribute("data-section", "held-ticket");
   pane.appendChild(make("h4", "krb-section-title", title));
   renderTable(pane, ticketRows(entry));
   host.appendChild(pane);
@@ -1016,12 +1070,50 @@ function renderReturnBanner(hostId, options) {
   return target;
 }
 
+// The host name in a URL, or "" when it is not one. Only for the stand-in
+// host sendToKdc() sends over MS-KKDCP; the api judges the URL itself.
+function hostOfUrl(text) {
+  log.debug("Entering hostOfUrl().");
+  try {
+    var host = new URL(text).hostname;
+    log.debug("Leaving hostOfUrl().");
+    return host;
+  } catch (e) {
+    log.debug("Caught in hostOfUrl(): " + ((e && e.message) || e));
+    log.debug("Leaving hostOfUrl().");
+    return "";
+  }
+}
+
+// The KDC proxy URL field is shown only while the MS-KKDCP transport is
+// chosen, so the pages' Configuration panes keep their height otherwise
+// (tests/kerberos_page_density.js measures them with TCP selected). Safe to
+// call more than once: the listener is added once per select.
+function wireTransportChoice() {
+  log.debug("Entering wireTransportChoice().");
+  var select = el(KEYS.TRANSPORT);
+  var row = el("krb_kdc_proxy_url_row");
+  if (!select || !row) {
+    log.debug("Leaving wireTransportChoice(). Not on this page.");
+    return;
+  }
+  function sync() {
+    row.hidden = select.value !== "kkdcp";
+  }
+  sync();
+  if (!select.getAttribute("data-kkdcp-wired")) {
+    select.setAttribute("data-kkdcp-wired", "1");
+    select.addEventListener("change", sync);
+  }
+  log.debug("Leaving wireTransportChoice().");
+}
+
 // The KDC coordinates, shared by the AS and TGS pages. Read from storage so the
 // TGS page does not ask again for what the AS page was already told.
 function loadKdcFields() {
   log.debug("Entering loadKdcFields().");
-  [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT, KEYS.PRINCIPAL,
-      KEYS.ETYPES]
+  [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT,
+      KEYS.KDC_PROXY_URL, KEYS.PRINCIPAL, KEYS.ETYPES]
     .forEach(function (key) {
       try {
         var stored = window.localStorage.getItem(key);
@@ -1031,14 +1123,15 @@ function loadKdcFields() {
         // No storage: the defaults in the markup stand.
       }
     });
+  wireTransportChoice();
   log.debug("Leaving loadKdcFields().");
 }
 
 function saveKdcFields() {
   log.debug("Entering saveKdcFields().");
   try {
-    [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT, KEYS.PRINCIPAL,
-        KEYS.ETYPES]
+    [KEYS.REALM, KEYS.KDC_HOST, KEYS.KDC_PORT, KEYS.TRANSPORT,
+        KEYS.KDC_PROXY_URL, KEYS.PRINCIPAL, KEYS.ETYPES]
       .forEach(function (key) {
         var e = el(key);
         if (e) window.localStorage.setItem(key, e.value);
@@ -1534,6 +1627,7 @@ module.exports = {
   renderTicketPane: renderTicketPane,
   reportEnvironment: reportEnvironment,
   loadKdcFields: loadKdcFields,
+  wireTransportChoice: wireTransportChoice,
   saveKdcFields: saveKdcFields,
   RETURN_TARGETS: RETURN_TARGETS,
   noteReturnTarget: noteReturnTarget,

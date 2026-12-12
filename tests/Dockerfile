@@ -607,6 +607,7 @@ COPY tests/krb5_field_naming.js ./
 # The ticket history store. It loads client/src/kerberos_panes.js, which the
 # krb5 block above already copies flat beside the codec it requires.
 COPY tests/krb5_ticket_history.js ./
+COPY tests/krb5_delegation_chain.js ./
 COPY client/src/kerberos_panes.js ./
 # kerberos_panes.js requires ./kerberos_hex inside a function, so a flat copy
 # that reached that path without it would fail when called (#429).
@@ -717,8 +718,8 @@ COPY --from=iyasts /usr/src/sts ./sts
 # either layout through module_paths.js — the same arrangement every other borrowed
 # module here uses. (api/ssrf_guard.js is not repeated: it is already copied
 # further down, and copying it twice is how the two lines drift apart.)
-COPY api/krb5_relay.js api/krb5_frame.js ./
-COPY tests/api_krb5_relay.js ./
+COPY api/krb5_relay.js api/krb5_frame.js api/krb5_kkdcp.js ./
+COPY tests/api_krb5_relay.js tests/api_krb5_kkdcp.js ./
 # The two LDAP tests. Unlike the Kerberos relay above, NOTHING out of api/ or
 # sts/ is copied for them: both drive the running services over HTTP — the api's
 # POST /ldap/* endpoints and the mock's GET /ldap views — rather than loading a
@@ -1021,6 +1022,9 @@ COPY tests/wstrust_key_formats.js ./
 # own TypeScript because that tree is not in this image.
 COPY tests/wstrust_xpath_maps.js tests/wstrust_xpath_iya_vectors.json \
      tests/wstrust_xpath_page.js ./
+# The response page's Token Details and the next hop's token (#669): the
+# module and both pages from /usr/src/source-tree, as the job above.
+COPY tests/wstrust_delegation_details.js ./
 # FrodoKEM against the reference implementation's own Known Answer Tests. The
 # SUBJECT needs no flat copy — client/src/frodokem.js is in the tree `COPY
 # client/src` stages — but the VECTORS are data beside the test and their

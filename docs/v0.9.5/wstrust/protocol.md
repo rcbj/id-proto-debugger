@@ -183,6 +183,15 @@ for somebody else needs the delegation actor role. A caller who
 presents a token about themselves, and authenticates as that same
 person, is not acting for anyone else.
 
+To walk a chain, **Use as next OnBehalfOf** and **Use as next ActAs** on
+the response page put the issued token in the next request's element as
+the STS sent it, and **Token Details** draws who acted: SAML 2.0's
+Delegation Restriction (`del:Delegate`, oldest first), SAML 1.1's
+`delegates` attribute (namespace `urn:iya:sts:delegation`, iya-sts's
+form, since SAML 1.1 has no such condition) or a JWT's nested `act`
+(current actor outermost). See
+[Chaining to the next hop](reference.md#chaining-to-the-next-hop).
+
 ## What the response page shows
 
 The SOAP request, the full response, and a **Fields** tab: operation,

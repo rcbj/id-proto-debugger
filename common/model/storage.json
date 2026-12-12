@@ -554,6 +554,11 @@
       "group": "client/src/kerberos_panes.js"
     },
     {
+      "key": "krb_kdc_proxy_url",
+      "class": "ordinary",
+      "group": "client/src/kerberos_panes.js"
+    },
+    {
       "key": "krb_operation_history",
       "class": "output",
       "group": "client/src/kerberos_history.js"

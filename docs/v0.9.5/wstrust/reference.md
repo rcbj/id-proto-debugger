@@ -255,7 +255,7 @@ and the tree scrolls inside it.
 | Message signature status | `wst_msg_sig_status` | Valid or invalid, the protection order that held, and trusted or untrusted. | Not stored |
 | Message signature details | `wst_msg_sig_details` | Each reference with its digest result, the algorithms, the key reference, the signer certificate, the Timestamp, and the trust path. | Not stored |
 | Issued token | `wst_token_xml` | Contents of `RequestedSecurityToken`. After **Decrypt**, the issued token alone, as serialized in the decrypted message. | Not stored |
-| Token details | `wst_token_details` | | Not stored |
+| Token details | `wst_token_details` | One table of the issued token's fields, each row carrying a `data-field` (or, for a JWT, `data-claim`) hook, and a **Delegation** section. See [Token details and its hooks](#token-details-and-its-hooks). | Not stored |
 | Validate Signature | | An enveloped signature, with the certificate in `KeyInfo`. | |
 | Signature status | `wst_sig_status` | | Not stored |
 | Signature details | `wst_sig_details` | | Not stored |
@@ -265,7 +265,76 @@ and the tree scrolls inside it.
 | Import PKCS#12 | `wst_dec_p12`, `wst_dec_p12_password` | Puts a PKCS#12's private key in **Decryption Key**, in the browser: RSA, EC or ML-KEM. | The password is never stored |
 | Decrypt | | Opens every `xenc:EncryptedData` in the response (the Body, an encrypted header or signature, an `EncryptedAssertion`), each key found in the element or the response `wsse:Security` header, and puts each plaintext back where it stood. Then shows the decrypted response, the issued token alone, and verifies the message signature again. | |
 | Decrypt status | `wst_dec_status` | | Not stored |
+| Use as next OnBehalfOf | `wst_use_next_onbehalfof` | Carries the issued token into the next request's `<wst:OnBehalfOf>` and opens the request page. See [Chaining to the next hop](#chaining-to-the-next-hop). | Writes the request page's keys |
+| Use as next ActAs | `wst_use_next_actas` | The same, into `<wst14:ActAs>`. | Writes the request page's keys |
+| Next hop status | `wst_next_hop_status` | Which element was set and how the token was carried, or why nothing was. | Not stored |
 | Protection Checks | `wst_protection_checks` | Each expectation of [Response Protection (expected)](#response-protection-expected) against the response: signed, each expected signed element covered, encrypted, each expected encrypted element arrived encrypted, nothing else encrypted, the algorithms, the recipient of each `EncryptedKey`, and the protection order. A row that cannot be decided before **Decrypt** says so. Redrawn after **Decrypt** and with each verification. A mismatch is shown and never blocks decryption or display. | Not stored |
+
+### Token details and its hooks
+
+**Token Details** reads the issued token (after **Decrypt**, the
+decrypted one) as one table, `table.saml-table` with `data-token-kind`
+`saml2`, `saml11`, `jwt` or `other`. Every row and every value inside a
+row carries a hook that does not change between releases, so a script,
+a Selenium test or a recording can point at a field by name rather than
+by position.
+
+| Hook | What it marks |
+|---|---|
+| `[data-field="token-kind"]` | The kind of token. |
+| `[data-field="assertion-id"]`, `[data-field="issue-instant"]` | SAML 2.0 `ID` or SAML 1.1 `AssertionID`, and `IssueInstant`. |
+| `[data-field="issuer"]` | `saml:Issuer`, or SAML 1.1's `Issuer` attribute. |
+| `[data-field="signer-certificate"]` | The certificate in the assertion's signature, with **View certificate details**. |
+| `[data-field="subject-nameid"]`, `[data-field="subject-nameid-format"]` | `NameID` (SAML 1.1 `NameIdentifier`) and its `Format`. |
+| `[data-field="subject-confirmation-method"]`, `-recipient`, `-not-on-or-after`, `-in-response-to` | The `SubjectConfirmation` and its data. |
+| `[data-field="conditions-not-before"]`, `[data-field="conditions-not-on-or-after"]` | The `Conditions` window. |
+| `[data-field="audience"]`; `[data-field="audience-0"]`, `audience-1`, … | The audience row; one span per `Audience`, in document order. |
+| `[data-field="authn-context"]`, `[data-field="authn-instant"]`, `[data-field="session-index"]` | `AuthnContextClassRef` (SAML 1.1 `AuthenticationMethod`), the authentication instant, `SessionIndex`. |
+| `[data-field="attribute-<name>"]`; `attribute-<name>-0`, … | One row per attribute, the name lower-cased with anything but letters, digits and `-` as `-` (`roles`, `teams`, `tier`); a span per value. A second attribute with the same hook gets `-2`. |
+| `tr.wst-deleg-head[data-field="delegation"]` | The **Delegation** heading. |
+| `[data-field="delegation-note"]` | Where the chain was read from and in which order, or that the token names no party but its subject. |
+| `[data-field="delegate-0"]`, `delegate-1`, … | One row per party that acted, **oldest first**: `delegate-0` is the first party to act, the last is the one that asked for this token. |
+| `[data-field="delegate-N-nameid"]`, `-format`, `-instant`, `-confirmation-method` | A delegate's `NameID`, its `Format`, `DelegationInstant` and `ConfirmationMethod`. |
+| `[data-field="proxy-restriction"]`; `proxy-restriction-count`, `proxy-restriction-audience-N` | `ProxyRestriction`, only when the token has one. |
+| `[data-field="one-time-use"]` | `OneTimeUse`, only when the token has it. |
+| `[data-field="jwt-header"]`, `[data-field="jwt-payload"]` | A JWT's decoded header and its whole payload. |
+| `[data-claim="<claim>"]` | One row per top-level JWT claim (`iss`, `sub`, `aud`, `client_id`, `scope`, `roles`, …), `act` excepted. |
+| `tr[data-claim="act"]`, `tr[data-claim="act.act"]`, … | RFC 8693's nested `act`: the outermost is the **current actor**, each level in one is the actor before. |
+| `[data-claim="act.sub"]`, `[data-claim="act.act.sub"]`, `[data-claim="act.iss"]`, … | Each actor's `sub`, `iss` and any other member. |
+
+**Where the delegation is read from.** A SAML 2.0 assertion's
+[Condition for Delegation Restriction](https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-delegation-cs-01.html)
+(`del:DelegationRestrictionType`, one `del:Delegate` per party, oldest
+first). A SAML 1.1 assertion has no such condition, so iya-sts names the
+parties in an attribute, `delegates` in namespace
+`urn:iya:sts:delegation`, one value each in the same order; the page
+reads that attribute as the chain and still lists it as an attribute. A
+JWT names them in RFC 8693's nested `act`, the most recent outermost —
+the reverse of the SAML order, which is why the two are drawn with
+different labels.
+
+### Chaining to the next hop
+
+**Use as next OnBehalfOf** and **Use as next ActAs** carry the issued
+token into the next request, for a chain such as person → web
+application → API gateway → ESB → service, one hop per page round trip:
+
+* The token is the text inside `<wst:RequestedSecurityToken>` exactly as
+  the STS sent it, so a signed assertion reaches the next STS byte for
+  byte. A JWT in iya-sts's `wsse:BinarySecurityToken` (ValueType
+  `urn:ietf:params:oauth:token-type:jwt`) goes as sent; a bare JWT is put
+  in one. After **Decrypt**, the decrypted token is carried.
+* The request page opens with the token in that element's field and its
+  box ticked; the other element's box is cleared and its field emptied.
+  The operation is set to Issue; **ActAs** also sets the WS-Trust version
+  to 1.4.
+* **AppliesTo and the requester's credential are left as they are**: they
+  belong to the next hop, and are set there before **Send Request**.
+
+The buttons write the request page's own stored fields
+(`wstrust_wst_onbehalfof`, `wstrust_wst_use_onbehalfof`,
+`wstrust_wst_actas`, `wstrust_wst_use_actas`, `wstrust_wst_operation`,
+`wstrust_wst_trust_version`); nothing else is stored.
 
 ## Operations history
 
