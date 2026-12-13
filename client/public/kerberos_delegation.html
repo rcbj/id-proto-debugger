@@ -176,9 +176,28 @@ this service as anybody&rdquo;.</p>
   <legend class="dbg-legend" id="s4u2self_ticket_myself_as_so_expand_button">S4U2Self &mdash; a ticket to myself, as somebody else</legend>
   <fieldset name="s4u2self_ticket_myself_as_so_fieldset" id="s4u2self_ticket_myself_as_so_fieldset" style="display: block;">
   <div class="krb-keys">
-    <div class="tooltip"><label for="krb_impersonate">User to impersonate</label><span class="tooltiptext">The user the service will act as. S4U2Self asks the KDC for a ticket to ITSELF naming this user, which is how a service obtains evidence for someone who never authenticated to it.</span></div>
-    <input type="text" id="krb_impersonate" class="krb-field" value="alice" spellcheck="false"
-           placeholder="alice">
+    <!-- PA-S4U-X509-USER first, because it is what a KDC that refuses
+         HMAC-MD5 accepts: iya-sts in product mode answers PA-FOR-USER alone
+         with KDC_ERR_POLICY. Not stored: the default is the right answer for
+         every KDC this page meets, and a choice remembered from one KDC is a
+         refusal at the next. Beside the user field rather than under it:
+         a row of its own pushed krb_s4u2self_button from 622px to 679px,
+         past tests/kerberos_page_density.js's 640px first screen. -->
+    <div class="krb-grid">
+      <div class="krb-keys">
+        <div class="tooltip"><label for="krb_impersonate">User to impersonate</label><span class="tooltiptext">The user the service will act as. S4U2Self asks the KDC for a ticket to ITSELF naming this user, which is how a service obtains evidence for someone who never authenticated to it.</span></div>
+        <input type="text" id="krb_impersonate" class="krb-field" value="alice" spellcheck="false"
+               placeholder="alice">
+      </div>
+      <div class="krb-keys">
+        <div class="tooltip"><label for="krb_s4u_name_with">Name the user with</label><span class="tooltiptext">Which padata names the user. PA-S4U-X509-USER ([MS-SFU] 2.2.2) is checksummed with the session key's own checksum and carries the request's nonce; PA-FOR-USER ([MS-SFU] 2.2.1) is checksummed with HMAC-MD5 whatever the key, which a KDC that refuses legacy hashes will not accept. Windows and MIT clients send both, and a KDC that receives both uses PA-S4U-X509-USER.</span></div>
+        <select id="krb_s4u_name_with" class="krb-field">
+          <option value="x509" selected>PA-S4U-X509-USER &mdash; the session key's own checksum ([MS-SFU] 2.2.2)</option>
+          <option value="both">Both, as Windows and MIT clients send them</option>
+          <option value="for-user">PA-FOR-USER &mdash; HMAC-MD5 ([MS-SFU] 2.2.1)</option>
+        </select>
+      </div>
+    </div>
     <div class="krb-buttons">
       <input type="button" id="krb_s4u2self_button" class="btn2" value="Request a ticket for that user">
       <input type="button" id="krb_forget_evidence_button" class="btn2" value="Discard the evidence ticket">
@@ -188,13 +207,18 @@ this service as anybody&rdquo;.</p>
          each one's explanation was pushing the next one's control off the
          screen. Folded, not cut. -->
     <details class="krb-more">
-      <summary>What <code>PA-FOR-USER</code> is, and what its checksum does not prove</summary>
+      <summary>What <code>PA-S4U-X509-USER</code> and <code>PA-FOR-USER</code> are, and what their checksums do not prove</summary>
       <p class="krb-note">This account takes no part in the exchange. The request is a TGS-REQ for the
-      service <em>itself</em>, carrying <code>PA-FOR-USER</code> &mdash; whose keyed checksum is
+      service <em>itself</em>, naming the user in one of two padata. <code>PA-FOR-USER</code>'s keyed checksum is
       <strong>HMAC-MD5 at key usage 17</strong> over the name type as four little-endian bytes then the name
-      components, the realm and the auth-package, concatenated. That is HMAC-MD5 whatever the session key's
-      own encryption type, which is a detail almost every implementation gets wrong once. The checksum proves
-      only that whoever built the padata holds the TGT's session key: it is integrity, not authorization.</p>
+      components, the realm and the auth-package, concatenated &mdash; HMAC-MD5 whatever the session key's
+      own encryption type, which a KDC that refuses legacy hashes will not check, so it refuses the request
+      (<code>KDC_ERR_POLICY</code> from iya-sts in product mode). <code>PA-S4U-X509-USER</code> carries an
+      <code>S4UUserID</code> &mdash; the request body's nonce, the user's name and realm, and options &mdash; under the
+      session key's <strong>own</strong> checksum at <strong>key usage 26</strong>, over the S4UUserID's DER; the KDC
+      answers with the same S4UUserID under a checksum at key usage 27, because this page asks for
+      <code>use-reply-key-usage</code>. Both checksums are keyed with the TGT's session key and prove only that
+      whoever built the padata holds it: they are integrity, not authorization.</p>
     </details>
   </div>
   <!-- The exchange, five ways. Two tab strips, laid out exactly as
