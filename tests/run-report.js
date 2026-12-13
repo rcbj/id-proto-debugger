@@ -2377,6 +2377,18 @@ function buildJobs() {
     env: {},
   });
 
+  // PA-S4U-X509-USER on the delegation page's S4U2Self (#690): the codec and
+  // checksums against MIT krb5's own bytes, the page's three choices
+  // (PA-S4U-X509-USER, both, PA-FOR-USER), the describer's hooks, iya-sts's
+  // codec, and iya-sts's KDC in process — which refuses PA-FOR-USER's
+  // HMAC-MD5 in product terms and answers PA-S4U-X509-USER. Node only,
+  // never skipped.
+  jobs.push({
+    name: "Kerberos S4U2Self with PA-S4U-X509-USER (MS-SFU 2.2.2, MIT vectors, iya-sts's KDC)",
+    script: "krb5_s4u_x509_user.js",
+    env: {},
+  });
+
   // FAST armor (RFC 6113) and OTP pre-authentication (RFC 6560) — the AS
   // page's step 3. PRF and KRB-FX-CF2 against MIT's vectors (every FAST key
   // is a CF2), RFC 6560's IMPLICIT tags as hand-written bytes, every

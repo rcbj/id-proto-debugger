@@ -57,6 +57,18 @@ JWT's nested `act` — with `ProxyRestriction` and `OneTimeUse`, and every
 field carries a `data-field` or `data-claim` hook. No new stored key.
 [WS-Trust reference](wstrust/reference.md#token-details-and-its-hooks).
 
+### Kerberos: S4U2Self names the user with PA-S4U-X509-USER
+
+S4U2Self on the delegation page now names the user with **PA-S4U-X509-USER**
+([MS-SFU] 2.2.2) by default. Its checksum is the session key's own (at key
+usage 26), and it carries the request's nonce. PA-FOR-USER's checksum is
+HMAC-MD5 whatever the key, and a product-mode iya-sts refuses it with
+`KDC_ERR_POLICY`. A new choice, **Name the user with**, also offers both
+padata (as Windows and MIT clients send them) or PA-FOR-USER alone. The
+request and reply panes decode PA-S4U-X509-USER, with the KDC's answer
+checked at key usage 27, under `data-section` and `data-field` hooks.
+[Kerberos](kerberos.md#how-s4u2self-names-the-user-pa-s4u-x509-user-or-pa-for-user-690).
+
 ### Kerberos: FAST armor and an authenticator code in the AS exchange
 
 The Kerberos AS page has a **step 3**, for a KDC that refuses a password

@@ -1165,6 +1165,107 @@ function encPaForUser(u) {
 }
 
 // ---------------------------------------------------------------------------
+// PA-S4U-X509-USER ([MS-SFU] section 2.2.2), padata 130: the OTHER way an
+// S4U2Self request names its user, and the one a KDC that refuses HMAC-MD5
+// can accept.
+//
+//   PA-S4U-X509-USER ::= SEQUENCE {
+//     user-id   [0] S4UUserID,
+//     checksum  [1] Checksum }
+//   S4UUserID ::= SEQUENCE {
+//     nonce               [0] UInt32,  -- the KDC-REQ-BODY's nonce
+//     cname               [1] PrincipalName OPTIONAL,
+//     crealm              [2] Realm,
+//     subject-certificate [3] OCTET STRING OPTIONAL,
+//     options             [4] BIT STRING OPTIONAL,
+//     ... }
+//
+// Two differences from PA-FOR-USER decide which one a page should send.
+// **The checksum is the KEY'S OWN required checksum** (HMAC-SHA1-96-AES256
+// for an AES256 key) over the DER of the S4UUserID at key usage 26, where
+// PA-FOR-USER's is HMAC-MD5 whatever the key. And **the nonce binds it to
+// this one request**: it must equal the body's, so a captured padata cannot
+// be replayed into another. [MS-SFU] 3.2.5.1.2 has a KDC that receives both
+// use this one. The KDC answers with the same structure in the reply's
+// padata, the S4UUserID byte for byte and a checksum at key usage 27 when
+// the request set use-reply-key-usage in `options`, 26 otherwise.
+//
+// The bit numbers are KerberosFlags order (bit 0 is 0x80 of the first
+// octet): 0x40000000 is bit 1 and 0x20000000 is bit 2, the names MIT krb5
+// gives them. The table is NOT in PA_TYPE's company on purpose:
+// tests/krb5_codec_sync.js holds the shared tables equal to iya-sts's
+// codec, which keeps this structure in kerberos/krb5_delegation.ts instead.
+// ---------------------------------------------------------------------------
+var S4U_OPTION = {
+  CHECK_LOGON_HOURS: 1,
+  USE_REPLY_KEY_USAGE: 2
+};
+
+// The S4UUserID's DER, which is what the checksum covers — so it is encoded
+// ONCE, by the caller, and handed to encPaS4uX509User() as bytes.
+function encS4uUserId(u) {
+  log.debug("Entering encS4uUserId().");
+  var out = asn1.encTaggedSequence([
+    { tag: 0, value: asn1.encInteger(u.nonce) },
+    { tag: 1, value: u.cname ? encPrincipalName(u.cname) : null },
+    { tag: 2, value: asn1.encGeneralString(u.crealm) },
+    { tag: 3, value: u.certificate ? asn1.encOctetString(u.certificate) :
+        null },
+    // Absent rather than all zeros when no option is set, as MIT krb5
+    // writes it: the field is OPTIONAL and an empty one says nothing.
+    { tag: 4, value: u.options && u.options.length ?
+        asn1.encFlags(u.options) : null }
+  ]);
+  log.debug("Leaving encS4uUserId().");
+  return out;
+}
+
+function encPaS4uX509User(p) {
+  log.debug("Entering encPaS4uX509User().");
+  var out = asn1.encTaggedSequence([
+    { tag: 0, value: prim.toBytes(p.userIdRaw) },
+    { tag: 1, value: encChecksum(p.cksum) }
+  ]);
+  log.debug("Leaving encPaS4uX509User().");
+  return out;
+}
+
+// `userIdRaw` is the S4UUserID exactly as it arrived, which is what a
+// checksum is verified over and what a client compares the reply's against.
+function readPaS4uX509User(bytes) {
+  log.debug("Entering readPaS4uX509User().");
+  var outer = asn1.readTaggedSequence(asn1.readTlv(prim.toBytes(bytes),
+      0).value);
+  if (!outer[0] || !outer[1]) {
+    log.debug("Leaving readPaS4uX509User(). Incomplete.");
+    throw new Error("krb5: PA-S4U-X509-USER needs user-id [0] and " +
+        "checksum [1]");
+  }
+  var id = asn1.readTaggedSequence(outer[0].value);
+  if (!id[0] || !id[2]) {
+    log.debug("Leaving readPaS4uX509User(). No nonce or crealm.");
+    throw new Error("krb5: S4UUserID needs nonce [0] and crealm [2]");
+  }
+  var out = {
+    userIdRaw: outer[0].raw,
+    nonce: asn1.decInteger(id[0]),
+    cname: id[1] ? readPrincipalName(id[1]) : null,
+    crealm: asn1.decGeneralString(id[2]),
+    certificate: id[3] ? asn1.decOctetString(id[3]) : null,
+    options: id[4] ? asn1.bitsFromFlags(asn1.decFlags(id[4])) : [],
+    cksum: readChecksum(outer[1])
+  };
+  log.debug("Leaving readPaS4uX509User().");
+  return out;
+}
+
+function s4uOptionNames(bits) {
+  log.debug("Entering s4uOptionNames().");
+  log.debug("Leaving s4uOptionNames().");
+  return flagNames(S4U_OPTION, bits);
+}
+
+// ---------------------------------------------------------------------------
 // KRB-CRED — RFC 4120 section 5.8.1. **Unconstrained delegation.**
 //
 // This is how a client hands its own ticket-granting ticket to a service so that the
@@ -1511,6 +1612,11 @@ module.exports = {
   readPaPacOptions: readPaPacOptions,
   encPaForUser: encPaForUser,
   readPaForUser: readPaForUser,
+  S4U_OPTION: S4U_OPTION,
+  encS4uUserId: encS4uUserId,
+  encPaS4uX509User: encPaS4uX509User,
+  readPaS4uX509User: readPaS4uX509User,
+  s4uOptionNames: s4uOptionNames,
   // display
   identify: identify,
   kdcOptionNames: kdcOptionNames,

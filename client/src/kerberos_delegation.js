@@ -894,14 +894,25 @@ async function onS4u2Self() {
     // No storage: the field simply will not be remembered.
   }
 
+  // Which padata names the user. Read from the page, never stored; an
+  // unknown value (an older cached page has no select) is PA-S4U-X509-USER,
+  // the one a KDC that refuses HMAC-MD5 accepts.
+  var nameWith = val("krb_s4u_name_with") || "x509";
+  if (client.S4U_NAME_WITH.indexOf(nameWith) === -1) {
+    nameWith = "x509";
+  }
+  var padataText = nameWith === "x509" ? "PA-S4U-X509-USER" :
+      nameWith === "both" ? "PA-FOR-USER and PA-S4U-X509-USER" :
+      "PA-FOR-USER";
   status("krb_s4u2self_status",
-    "Building a TGS-REQ for this service itself, with PA-FOR-USER naming " +
-        userText + "…",
+    "Building a TGS-REQ for this service itself, with " + padataText +
+        " naming " + userText + "…",
     "krb-pending");
   var built;
   try {
     built = await client.buildS4u2SelfReq({
       tgt: tgt,
+      nameWith: nameWith,
       user: { type: user.type, name: user.name },
       userRealm: val("krb_realm").trim() || tgt.realm,
       // sname is the requesting service ITSELF. Taken from the TGT's own client
@@ -938,6 +949,13 @@ async function onS4u2Self() {
               "service on a user's " +
           "behalf is S4U2Proxy.";
       }
+      if (error.errorCode === 12 && nameWith !== "x509" &&
+          /HMAC-MD5/.test(error.eText || "")) {
+        text += " PA-FOR-USER's checksum is HMAC-MD5 whatever the key, and " +
+            "this KDC does not use HMAC-MD5. Choose PA-S4U-X509-USER under " +
+            "'Name the user with': it is checksummed with the session " +
+            "key's own checksum.";
+      }
       if (error.errorCode === 6) {
         text += " The KDC does not know that user. The name is looked up as " +
             "a principal in the " +
@@ -963,10 +981,30 @@ async function onS4u2Self() {
   renderHeld();
   tickets.refresh();
 
+  // The KDC's answer to PA-S4U-X509-USER ([MS-SFU] 2.2.2): the S4UUserID
+  // back, byte for byte, under a checksum at key usage 27. Said in the status
+  // rather than only in the reply pane, because a mismatch is a reply this
+  // client should not have trusted.
+  var replyCheck = null;
+  if (built.s4uX509) {
+    replyCheck = await client.checkS4uX509UserReply({
+      sent: built.s4uX509,
+      key: { etype: tgt.etype, key: tgt.sessionKey },
+      padata: read.padata
+    });
+  }
+  var replyText = !replyCheck ? "" : !replyCheck.present
+    ? " The reply carries no PA-S4U-X509-USER; [MS-SFU] 2.2.2 has a KDC " +
+        "return one."
+    : replyCheck.ok
+      ? " The KDC's PA-S4U-X509-USER echoes the S4UUserID and its checksum " +
+          "verifies at key usage " + replyCheck.usage + "."
+      : " The KDC's PA-S4U-X509-USER does NOT match: " + replyCheck.why + ".";
   var forwardable = (read.flagNames || []).indexOf("forwardable") !== -1;
   status("krb_s4u2self_status",
     "Got a ticket for " + msgs.principalToString(read.client) + " to " +
-    msgs.principalToString(read.service) + ". " +
+    msgs.principalToString(read.service) + ", naming the user with " +
+    padataText + "." + replyText + " " +
     (forwardable
       ? "It is FORWARDABLE, so it can be used as evidence for either kind of " +
           "constrained " +
@@ -975,7 +1013,7 @@ async function onS4u2Self() {
           "not for classic, " +
         "which needs TRUSTED_TO_AUTHENTICATE_FOR_DELEGATION on this service " +
             "account."),
-    forwardable ? "krb-good" : "krb-warn");
+    forwardable && (!replyCheck || replyCheck.ok) ? "krb-good" : "krb-warn");
   log.debug("Leaving onS4u2Self(). forwardable=" + forwardable);
   return true;
 }
