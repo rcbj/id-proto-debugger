@@ -1006,3 +1006,15 @@ table.krb-op-history .krb-op-target {
   font-weight: bold;
   white-space: nowrap;
 }
+
+/* S4U2Self's "Name the user with" (#690) sits beside the user field, and a
+   select is drawn 30px tall where that text input is 20px. The 10px took
+   krb_s4u2self_button to 632px, past CI's 625px viewport in
+   tests/kerberos_page_density.js. Held to the input's height, with the
+   padding the text needs to fit taken from the top and bottom. */
+#krb_s4u_name_with {
+  height: 20px;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 18px;
+}
