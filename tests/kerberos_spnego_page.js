@@ -351,7 +351,16 @@ async function theTgsPageTakesTheSpnAndOffersTheWayBack(driver) {
     "KRB_AP_ERR_NOT_US — which reads as a broken ticket. Got " +
     JSON.stringify(filled));
 
-  const before = await driver.findElement(By.id("krb_return_banner")).getText();
+  // WAITED FOR, NOT READ. kerberos_tgs.js draws this banner only after
+  // `await panes.reportEnvironment(...)`, a round trip to the api, while the
+  // SPN field above is filled before that await — so the field can be right
+  // and the banner still empty, and a slow api once read "" here (CI run
+  // 49037799341). The wait is for ANY text, so the assertion below still
+  // judges what the banner says. The AS page's banner in section 1 is drawn
+  // by a synchronous onload and needs no wait; the "after" reads in both
+  // sections follow a status line drawn after the banner.
+  const before = await waitForText(driver, "krb_return_banner", /\S/, 20000,
+      "the TGS page never drew its return banner");
   assert.ok(new RegExp(spn.replace("/", "\\/")).test(before),
     "and the banner must name the SPN that is still needed rather than " +
     "'a ticket': " + JSON.stringify(before));
