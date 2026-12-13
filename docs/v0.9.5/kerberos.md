@@ -174,7 +174,7 @@ What the api still checks over MS-KKDCP: the payload must be an AS-REQ or a TGS-
 
 **The salt is not the principal name, and it is not guessable.** Active Directory salts a user as the realm followed by the sAMAccountName (`EXAMPLE.COMalice`) and a **computer account** as the realm, the literal `host`, the short name in lower case and the DNS domain (`EXAMPLE.COMhostws01.example.com`). An implementation that derives the salt from the principal name works until the first machine account. The KDC tells the client in **PA-ETYPE-INFO2**, which arrives inside the `KDC_ERR_PREAUTH_REQUIRED` error — so a client that treats that error as a failure cannot authenticate to AD at all.
 
-**Key usage numbers are invisible when wrong.** A wrong one produces a well-formed message that fails integrity at the far end, and the error a KDC returns for it is the same one it returns for a wrong password. They are named constants in `krb5_crypto.js` for that reason. The ones that bite: 1 for `PA-ENC-TIMESTAMP`, 6 and 7 for a TGS request's checksum and authenticator, **8 or 9** for a TGS reply depending on whether a subkey was sent (a client that always tries one fails half the time), 14 for `KRB-CRED`, and **17** for both `PA-FOR-USER` and all four PAC signatures.
+**Key usage numbers are invisible when wrong.** A wrong one produces a well-formed message that fails integrity at the far end, and the error a KDC returns for it is the same one it returns for a wrong password. They are named constants in `krb5_crypto.js` for that reason. The ones that bite: 1 for `PA-ENC-TIMESTAMP`, 6 and 7 for a TGS request's checksum and authenticator, **8 or 9** for a TGS reply depending on whether a subkey was sent (a client that always tries one fails half the time), 14 for `KRB-CRED`, **17** for both `PA-FOR-USER` and all four PAC signatures, and **26** and **27** for `PA-S4U-X509-USER` in a request and in the KDC's answer ([MS-SFU] 2.2.2; kept in `krb5_client.js`'s `S4U_X509_KEY_USAGE`, because `tests/krb5_codec_sync.js` holds `krb5_crypto.js`'s table equal to iya-sts's).
 
 **The 0x8003 checksum is not a checksum.** It carries channel bindings and the GSS flags, its integers are **little-endian** in a protocol where everything else is big-endian, and `Bnd` is sixteen **zero** bytes rather than absent when there are no bindings.
 
@@ -230,6 +230,34 @@ That inversion in the middle two rows is the entire security story of RBCD: it t
 
 For forwarding, the one enforceable control is `NOT_DELEGATED` ("account is sensitive and cannot be delegated"), and it sits on the account being protected rather than on any service. The KDC withholds the forwardable flag at the **AS** exchange — not as an error, so the user still logs on — and re-checks at the TGS exchange, because a forwardable ticket issued before the flag was set would otherwise keep working. A service's `ok-as-delegate` flag is only **advice** to the client; nothing enforces it.
 
+### How S4U2Self names the user: PA-S4U-X509-USER or PA-FOR-USER (#690)
+
+**S4U2Self names its user in one of two padata, and a product-mode KDC accepts only one of them.** `PA-FOR-USER` ([MS-SFU] 2.2.1, padata 129) is checksummed with **HMAC-MD5 at key usage 17 whatever the key**, and iya-sts in product mode refuses it: `KDC_ERR_POLICY (12) — S4U2Self is checksummed with HMAC-MD5, which this realm does not use unless crypto.allowLegacyHashes is on.` `PA-S4U-X509-USER` ([MS-SFU] 2.2.2, padata 130) carries an `S4UUserID` (the request body's **nonce**, the user's `cname` and `crealm`, an optional certificate and `options`) under the **session key's own checksum** (hmac-sha1-96-aes256 for an AES256 key) at **key usage 26**, over the S4UUserID's DER. Where both are sent, [MS-SFU] 3.2.5.1.2 has the KDC use `PA-S4U-X509-USER`. iya-sts does that, and does not look at `PA-FOR-USER` at all, so its HMAC-MD5 is never refused.
+
+The S4U2Self pane's **Name the user with** (`#krb_s4u_name_with`) picks one:
+
+| Choice | Value | Sends |
+|---|---|---|
+| **PA-S4U-X509-USER** (the default) | `x509` | `PA-S4U-X509-USER` only. A development-mode and a product-mode iya-sts both answer it. |
+| **Both** | `both` | `PA-FOR-USER` and `PA-S4U-X509-USER`, as Windows and MIT clients do. A KDC that refuses HMAC-MD5 still answers, because it reads `PA-S4U-X509-USER` and ignores `PA-FOR-USER`. |
+| **PA-FOR-USER** | `for-user` | `PA-FOR-USER` only, which is what this page sent before #690. A product-mode iya-sts refuses it with `KDC_ERR_POLICY`, and the status line says to choose `PA-S4U-X509-USER`. |
+
+The choice is not stored. `krb5_client.js`'s `buildS4u2SelfReq()` takes the same three values as `nameWith`, and **its own default stays `for-user`**, so every other caller sends what it always sent.
+
+**The checksum is keyed with the TGT's session key**, because that is the key iya-sts verifies it with (`kerberos/krb5_delegation.ts`, `verifyS4uX509User()`). MIT krb5's client keys it with the TGS-REQ Authenticator's **subkey**. This page sends no subkey, so the two readings would differ only for a client that does. **The nonce is the body's with its top bit clear**, because the KDC compares them, and MIT encodes the S4UUserID's nonce as a signed 32-bit integer. The page sets `use-reply-key-usage` (0x20000000) in `options`, as MIT's client does. The KDC then answers with its own `PA-S4U-X509-USER` in the reply's padata: the S4UUserID byte for byte, under a checksum at **key usage 27**. `checkS4uX509UserReply()` compares both. The status line reports the result: *the KDC's PA-S4U-X509-USER echoes the S4UUserID and its checksum verifies at key usage 27*, or that it does not, or that the reply carries none.
+
+**Both directions are drawn in the message panes**, with the checksum verified under the TGT's session key (the key the page hands every pane):
+
+| Hook | What it marks |
+|---|---|
+| `data-section`: `s4u-x509-user`, `s4u-x509-user-reply`, `pa-for-user` | the request's `PA-S4U-X509-USER`, the KDC's answer, and `PA-FOR-USER` |
+| `x509-user-nonce`, `x509-user-cname`, `x509-user-crealm`, `x509-user-certificate`, `x509-user-options`, `x509-user-checksum` | the S4UUserID and its checksum, in both sections |
+| `x509-user-checksum-ok` | `yes`, `NO` (a finding) or `not checked` (no key of its etype); the note says which key and usage, 26 in a request and 27 or 26 in a reply |
+| `x509-user-nonce-ok` | request only: `yes` when the S4UUserID's nonce is the body's, `NO` (a finding) when not |
+| `for-user-name`, `for-user-realm`, `for-user-checksum`, `for-user-auth-package` | `PA-FOR-USER` |
+
+`tests/krb5_s4u_x509_user.js` holds the codec to **MIT krb5 1.19.2's own bytes**. The S4UUserID and `PA-S4U-X509-USER` encodings come from libkrb5's `encode_krb5_s4u_userid()` and `encode_krb5_pa_s4u_x509_user()`, and the checksums from `krb5_c_make_checksum()` for etypes 17, 18, 19, 20 and 23 at key usages 26 and 27. The test also covers the three choices, the describer's hooks, iya-sts's own codec in both directions, and iya-sts's KDC in process. In development mode the KDC answers all three choices. With `allowsLegacyHashes()` false, as in product mode, it refuses `PA-FOR-USER` alone with `KDC_ERR_POLICY` and answers the other two.
+
 ### A chain of services, hop by hop (#670)
 
 **A constrained-delegation chain is several services, each making its own S4U2Proxy request with its own TGT and the ticket it RECEIVED as evidence.** `bob → HTTP/webapp1 → HTTP/apigw1 → HTTP/esb1 → HTTP/sp1` is three S4U2Proxy hops, made by webapp1, apigw1 and esb1 in turn. Three things on the delegation page make that drivable:
@@ -260,7 +288,7 @@ For forwarding, the one enforceable control is `NOT_DELEGATED` ("account is sens
 | `otp-nonce`, `otp-service`, `otp-flags`, `otp-format`, `otp-length`, `otp-vendor`, `otp-algorithm`, `otp-token-id`, `otp-value`, `otp-pin`, `otp-enc-data`, `otp-time`, `otp-timestamp` | `PA-OTP-CHALLENGE` and `PA-OTP-REQUEST`; `otp-pin` shows only a character count |
 | `authentication-indicator-0` … `authentication-indicator-N` | RFC 8129 indicators in a ticket's AD-CAMMAC (`otp` after OTP pre-authentication) |
 
-**The demonstration, step by step.** Delegation (`bob` authenticates to webapp1): on the AS page get bob's TGT; on the TGS page get his ticket to `HTTP/webapp1.example.com`. On the delegation page open the keytab fold, load the four services' keytabs, choose `HTTP/webapp1.example.com@<REALM>` and press *Act as this service*; in Ticket Cache & History press *Use as evidence* on bob's ticket to webapp1; name `HTTP/apigw1.example.com` and press S4U2Proxy — the trail shows `s4u-target` apigw1 and `s4u-transited-0` webapp1; press *Continue the chain*, name `HTTP/esb1.example.com`, S4U2Proxy; *Continue the chain*, name `HTTP/sp1.example.com`, S4U2Proxy. The final trail: `s4u-target` = `HTTP/sp1.example.com`, `s4u-transited-0..2` = webapp1, apigw1, esb1. Impersonation (protocol transition): act as apigw1, type `bob` in *Impersonate*, S4U2Self; name esb1, S4U2Proxy; *Continue the chain*; name sp1, S4U2Proxy — transited apigw1, esb1. Unconstrained delegation: with bob's TGT held, *Get a forwarded TGT*, then **As the receiving service, open the KRB-CRED and hold its TGT** (`#krb_forwarded_use_button`, `#krb_forwarded_use_status`): the TGS page can then reach anything as bob.
+**The demonstration, step by step.** Delegation (`bob` authenticates to webapp1): on the AS page get bob's TGT; on the TGS page get his ticket to `HTTP/webapp1.example.com`. On the delegation page open the keytab fold, load the four services' keytabs, choose `HTTP/webapp1.example.com@<REALM>` and press *Act as this service*; in Ticket Cache & History press *Use as evidence* on bob's ticket to webapp1; name `HTTP/apigw1.example.com` and press S4U2Proxy — the trail shows `s4u-target` apigw1 and `s4u-transited-0` webapp1; press *Continue the chain*, name `HTTP/esb1.example.com`, S4U2Proxy; *Continue the chain*, name `HTTP/sp1.example.com`, S4U2Proxy. The final trail: `s4u-target` = `HTTP/sp1.example.com`, `s4u-transited-0..2` = webapp1, apigw1, esb1. Impersonation (protocol transition): act as apigw1, type `bob` in *Impersonate*, leave *Name the user with* on `PA-S4U-X509-USER`, S4U2Self; name esb1, S4U2Proxy; *Continue the chain*; name sp1, S4U2Proxy — transited apigw1, esb1. Unconstrained delegation: with bob's TGT held, *Get a forwarded TGT*, then **As the receiving service, open the KRB-CRED and hold its TGT** (`#krb_forwarded_use_button`, `#krb_forwarded_use_status`): the TGS page can then reach anything as bob.
 
 ---
 

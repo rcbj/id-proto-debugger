@@ -580,7 +580,9 @@ COPY tests/krb5_windows_vectors.js tests/krb5_real_dc.js ./
 # krb5_fast_otp.js on the same line: FAST and OTP's vectors, iya-sts's codec,
 # and an armored exchange with its KDC in process — the same tree the
 # delegation job loads, and the same layer, for the budget's sake.
-COPY tests/krb5_delegation_interop.js tests/krb5_fast_otp.js ./
+# krb5_s4u_x509_user.js too (#690): MIT's S4U bytes, iya-sts's codec and KDC.
+COPY tests/krb5_delegation_interop.js tests/krb5_fast_otp.js \
+     tests/krb5_s4u_x509_user.js ./
 # The hex view's range arithmetic. Its module is copied by the krb5 block
 # above; this is the test that checks the offsets are absolute.
 COPY tests/krb5_ranges_offsets.js ./

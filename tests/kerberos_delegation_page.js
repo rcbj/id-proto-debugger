@@ -330,15 +330,40 @@ async function s4u2SelfObtainsEvidenceForSomebodyElse(driver) {
         "type, which is worth " +
     "seeing: " + reply.slice(0, 200));
 
-  // And the request pane must show PA-FOR-USER, since that padata IS the
-  // mechanism.
+  // And the request pane must show the padata that names the user, since it
+  // IS the mechanism. The page names the user with PA-S4U-X509-USER by
+  // default ([MS-SFU] 2.2.2, #690): its checksum is the session key's own,
+  // where PA-FOR-USER's is HMAC-MD5, which a product-mode KDC refuses.
   const request = await waitForText(driver, "krb_s4u2self_request_pane",
       /TGS-REQ/, 15000,
     "the S4U2Self request pane");
-  assert.ok(/FOR.USER|129/.test(request),
-    "the request pane should show the PA-FOR-USER padata, which is the whole " +
-        "mechanism: " +
+  assert.ok(/S4U.X509.USER|130/.test(request),
+    "the request pane should show the PA-S4U-X509-USER padata, which is the " +
+        "whole mechanism: " +
     request.replace(/\s+/g, " ").slice(0, 300));
+  assert.ok(/verifies at key usage 27/.test(status),
+    "and the status must say the KDC's PA-S4U-X509-USER echoed the " +
+        "S4UUserID under a checksum at key usage 27: " + status);
+  const hooked = async function (pane, sectionHook, fieldName) {
+    log.debug("Entering hooked(). " + sectionHook + " " + fieldName);
+    const found = await driver.findElements(By.css("#" + pane +
+        " [data-section=\"" + sectionHook + "\"] [data-field=\"" +
+        fieldName + "\"]"));
+    const text = found.length ?
+        await found[0].getAttribute("textContent") : null;
+    log.debug("Leaving hooked().");
+    return text;
+  };
+  assert.strictEqual(await hooked("krb_s4u2self_request_pane",
+      "s4u-x509-user", "x509-user-checksum-ok"), "yes",
+    "the request's PA-S4U-X509-USER checksum is verified on the page, " +
+        "under the TGT's session key at key usage 26");
+  assert.strictEqual(await hooked("krb_s4u2self_request_pane",
+      "s4u-x509-user", "x509-user-nonce-ok"), "yes",
+    "and its nonce is the request body's");
+  assert.strictEqual(await hooked("krb_s4u2self_reply_pane",
+      "s4u-x509-user-reply", "x509-user-checksum-ok"), "yes",
+    "the reply's PA-S4U-X509-USER is decoded and its checksum verified");
 
   log.info("[delegation] S4U2Self obtained a ticket for " + impersonate +
       " with no involvement " +

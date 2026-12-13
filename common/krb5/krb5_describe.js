@@ -1415,6 +1415,118 @@ function describeIndicators(authorizationData) {
   };
 }
 
+// The keyed checksum types (RFC 3961 section 8, RFC 3962, RFC 8009, and
+// Microsoft's -138), named for the PA-S4U-X509-USER row below.
+var CHECKSUM_NAMES = {
+  15: "hmac-sha1-96-aes128",
+  16: "hmac-sha1-96-aes256",
+  19: "hmac-sha256-128-aes128",
+  20: "hmac-sha384-192-aes256",
+  "-138": "hmac-md5"
+};
+
+// PA-S4U-X509-USER ([MS-SFU] 2.2.2), in a request or in the KDC's reply.
+// The checksum is checked against every supplied key whose etype's required
+// checksum is the one the padata names, at key usage 26 in a request and in
+// a reply 27 or 26 as the S4UUserID's own options say — the pages hand over
+// the TGT's session key, which is the one iya-sts keys it with. `bodyNonce`
+// is the request body's, which the S4UUserID's must equal.
+async function describeS4uX509User(pa, keys, problems, opts) {
+  log.debug("Entering describeS4uX509User().");
+  var o = opts || {};
+  var x = msgs.readPaS4uX509User(pa.value);
+  var optionNames = msgs.s4uOptionNames(x.options);
+  var usage = o.reply && x.options.indexOf(
+      msgs.S4U_OPTION.USE_REPLY_KEY_USAGE) !== -1 ? 27 : 26;
+  var rows = [
+    row("nonce", x.nonce, o.reply ? "the request's, returned" :
+        "must equal the KDC-REQ-BODY's nonce, which binds this padata to " +
+        "this one request", "x509-user-nonce"),
+    row("cname", x.cname ? principalOf(x.cname, x.crealm) : "(absent)",
+        x.cname ? "the user being impersonated" : "absent: the certificate " +
+        "names the user", "x509-user-cname"),
+    row("crealm", x.crealm, null, "x509-user-crealm"),
+    row("subject-certificate", x.certificate ? hexOf(x.certificate, 32) :
+        "(absent)", x.certificate ? "the user named by certificate" : null,
+        "x509-user-certificate"),
+    row("options", optionNames.join(", ") || "(none)", x.options.length ?
+        "bits " + x.options.join(", ") : null, "x509-user-options"),
+    row("checksum", "type " + x.cksum.type + " (" +
+        (CHECKSUM_NAMES[x.cksum.type] || "unknown") + "), " +
+        hexOf(x.cksum.checksum),
+        "the key's OWN required checksum at key usage " + usage +
+        (o.reply ? "" : " over the DER of the S4UUserID — not PA-FOR-USER's " +
+        "HMAC-MD5"), "x509-user-checksum")
+  ];
+  if (!o.reply && o.bodyNonce !== undefined && o.bodyNonce !== null) {
+    var same = x.nonce === o.bodyNonce;
+    rows.push(row("nonce matches the body", same ? "yes" : "NO",
+        same ? null : "the body says " + o.bodyNonce + "; a KDC refuses this",
+        "x509-user-nonce-ok"));
+    if (!same) {
+      problems.push("The PA-S4U-X509-USER nonce (" + x.nonce + ") is not " +
+          "the request body's (" + o.bodyNonce + "); [MS-SFU] 2.2.2 makes " +
+          "them equal and a KDC refuses the request.");
+    }
+  }
+  var candidates = (keys || []).filter(function (k) {
+    try {
+      return kcrypto.etypeById(k.etype).checksumType === x.cksum.type;
+    } catch (e) {
+      log.debug("Caught in describeS4uX509User(): " + ((e && e.message) ||
+          e));
+      return false;
+    }
+  });
+  var verifiedWith = null;
+  for (var i = 0; i < candidates.length && !verifiedWith; i++) {
+    try {
+      if (await kcrypto.etypeById(candidates[i].etype).verifyChecksum(
+          candidates[i].key, usage, x.userIdRaw, x.cksum.checksum)) {
+        verifiedWith = candidates[i];
+      }
+    } catch (e) {
+      log.debug("Caught in describeS4uX509User(): " + ((e && e.message) ||
+          e));
+    }
+  }
+  if (verifiedWith) {
+    rows.push(row("checksum verified", "yes", "with " +
+        (verifiedWith.label || "a supplied key") + " at key usage " + usage,
+        "x509-user-checksum-ok"));
+  } else if (candidates.length) {
+    rows.push(row("checksum verified", "NO", candidates.length + " key(s) " +
+        "of that checksum's etype tried at key usage " + usage + " (" +
+        candidates.map(function (k) {
+          return k.label || "an unlabelled key";
+        }).join("; ") + "); none verifies it", "x509-user-checksum-ok"));
+    problems.push("The " + (o.reply ? "reply's " : "") +
+        "PA-S4U-X509-USER checksum does not verify at key usage " + usage +
+        " under any key supplied." + (o.reply ? "" : " iya-sts keys it " +
+        "with the TGT's session key; MIT krb5 clients key it with the " +
+        "Authenticator's subkey."));
+  } else {
+    rows.push(row("checksum verified", "not checked", "no key of the " +
+        "checksum's etype was supplied; it is keyed with the TGT's session " +
+        "key", "x509-user-checksum-ok"));
+  }
+  log.debug("Leaving describeS4uX509User().");
+  return {
+    title: o.reply
+      ? "PA-S4U-X509-USER (the KDC's answer, [MS-SFU] 2.2.2)"
+      : "PA-S4U-X509-USER (S4U2Self, [MS-SFU] 2.2.2)",
+    hook: o.reply ? "s4u-x509-user-reply" : "s4u-x509-user",
+    note: o.reply
+      ? "The KDC returns the request's S4UUserID byte for byte with a " +
+        "checksum of its own, at key usage 27 when use-reply-key-usage was " +
+        "asked for. A client compares both."
+      : "Names the user to impersonate by name and realm (or by " +
+        "certificate), under the key's own checksum. Where PA-FOR-USER is " +
+        "sent beside it, [MS-SFU] 3.2.5.1.2 has the KDC use this one.",
+    rows: rows
+  };
+}
+
 async function describeKdcReq(req, input, keys, problems, known) {
   log.debug("Entering describeKdcReq().");
   var isTgs = req.msgType === msgs.MSG_TYPE.TGS_REQ;
@@ -1567,21 +1679,33 @@ async function describeKdcReq(req, input, keys, problems, known) {
         var fu = msgs.readPaForUser(pa.value);
         doc.sections.push({
           title: "PA-FOR-USER (S4U2Self)",
+          hook: "pa-for-user",
           note: "This request asks the KDC for a ticket to ITSELF on behalf " +
               "of another user — " +
                 "protocol transition.",
           rows: [
-            row("userName", principalOf(fu.userName, fu.userRealm)),
-            row("userRealm", fu.userRealm),
+            row("userName", principalOf(fu.userName, fu.userRealm), null,
+                "for-user-name"),
+            row("userRealm", fu.userRealm, null, "for-user-realm"),
             row("cksum", "type " + fu.cksum.type + ", " +
                 hexOf(fu.cksum.checksum),
               fu.cksum.type === -138 ? "KERB_CHECKSUM_HMAC_MD5, as MS-SFU " +
-                  "requires" : null),
-            row("auth-package", fu.authPackage)
+                  "requires — which a KDC that refuses legacy hashes will " +
+                  "not check, so it refuses the request" : null,
+                "for-user-checksum"),
+            row("auth-package", fu.authPackage, null, "for-user-auth-package")
           ]
         });
       } catch (e) {
         problems.push("PA-FOR-USER does not decode: " + e.message);
+      }
+    }
+    if (pa.type === msgs.PA_TYPE.S4U_X509_USER) {
+      try {
+        doc.sections.push(await describeS4uX509User(pa, keys, problems,
+            { reply: false, bodyNonce: body.nonce }));
+      } catch (e) {
+        problems.push("PA-S4U-X509-USER does not decode: " + e.message);
       }
     }
   }
@@ -1679,6 +1803,18 @@ async function describeKdcRep(rep, keys, problems, known) {
             prim.toBytes(pa.value).length + " bytes");
       })
     });
+  }
+  var x509Reply = (rep.padata || []).filter(function (pa) {
+    return pa.type === msgs.PA_TYPE.S4U_X509_USER;
+  })[0];
+  if (x509Reply) {
+    try {
+      doc.sections.push(await describeS4uX509User(x509Reply, keys, problems,
+          { reply: true }));
+    } catch (e) {
+      problems.push("The reply's PA-S4U-X509-USER does not decode: " +
+          e.message);
+    }
   }
   if (kfast.find(rep.padata, msgs.PA_TYPE.FX_FAST)) {
     try {
