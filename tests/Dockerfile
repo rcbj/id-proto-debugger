@@ -558,7 +558,11 @@ COPY common/krb5/krb5_ranges.js ./
 # below and the browser bundle. Without this COPY the ranges module fails to
 # load in the image while working perfectly on a host run, which is the trap
 # jwk_pem_encoding.js checks for.
-COPY common/krb5/krb5_field_names.js ./
+# krb5_fast.js beside it: FAST armor and OTP (the AS page's step 3), required
+# by krb5_describe.js as well as by tests/krb5_fast_otp.js, so without it the
+# describer itself fails to load here. One line for both, because this stage
+# is at the layer budget jwk_pem_encoding.js holds it to.
+COPY common/krb5/krb5_field_names.js common/krb5/krb5_fast.js ./
 COPY tests/krb5_crypto_vectors.js tests/krb5_codec.js tests/krb5_describe_output.js tests/kerberos_decoder_page.js tests/krb5_codec_sync.js tests/kerberos_as_page.js ./
 COPY tests/kerberos_tgs_ap_page.js ./
 COPY tests/krb5_pac_layout.js ./
@@ -573,7 +577,10 @@ COPY tests/kerberos_delegation_page.js ./
 COPY tests/krb5_windows_vectors.js tests/krb5_real_dc.js ./
 # The dual-target delegation test. Its mock half runs in the image, so it is
 # not optional here; the Windows half skips without a domain controller.
-COPY tests/krb5_delegation_interop.js ./
+# krb5_fast_otp.js on the same line: FAST and OTP's vectors, iya-sts's codec,
+# and an armored exchange with its KDC in process — the same tree the
+# delegation job loads, and the same layer, for the budget's sake.
+COPY tests/krb5_delegation_interop.js tests/krb5_fast_otp.js ./
 # The hex view's range arithmetic. Its module is copied by the krb5 block
 # above; this is the test that checks the offsets are absolute.
 COPY tests/krb5_ranges_offsets.js ./

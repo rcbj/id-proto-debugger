@@ -42,6 +42,7 @@ var asn1 = require("./krb5_asn1.js");
 var msgs = require("./krb5_messages.js");
 var kcrypto = require("./krb5_crypto.js");
 var kpac = require("./krb5_pac.js");
+var kfast = require("./krb5_fast.js");
 var gss = require("./krb5_gss.js");
 var spnego = require("./krb5_spnego.js");
 var bunyan = require("bunyan");
@@ -583,6 +584,10 @@ async function describeEncTicketPart(p, usedKey, problems, keys) {
     }).join(", "), "the top-level elements only; the PAC is nested inside " +
         "AD-IF-RELEVANT"));
 
+    var indicatorSection = describeIndicators(p.authorizationData);
+    if (indicatorSection) {
+      pacSections.push(indicatorSection);
+    }
     var found = kpac.findPacs(p.authorizationData);
     if (!found.length) {
       rows.push(row("PAC", "none",
@@ -1000,6 +1005,416 @@ async function describePacSignatures(parsed, keys, problems, serviceKey) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// FAST (RFC 6113) and OTP (RFC 6560) in a request, a reply and an error.
+//
+// A FAST exchange hides everything that matters inside two envelopes: the
+// request's real padata (the OTP code, the PIN, the cookie) in a KrbFastReq
+// under the ARMOR key at usage 51, and the reply's — the OTP challenge, the
+// error, the strengthen-key, the KrbFastFinished — in a KrbFastResponse at
+// usage 52. Without the armor key a pane shows "PA-FX-FAST, 1400 bytes" and
+// nothing else, which is exactly what an eavesdropper sees and the point of
+// the tunnel. The AS page holds the armor key (it made it) and hands it in
+// with its other keys, labelled, so the panes open both envelopes.
+//
+// **The OTP PIN is never shown.** On iya-sts it is the account's password,
+// and a pane is a screen a person records. Its row says how many characters
+// went and nothing more; the one-time code is shown, because it is spent by
+// the exchange that carries it and the video needs to point at it.
+// ---------------------------------------------------------------------------
+function otpTokenInfoRows(ti, n) {
+  log.debug("Entering otpTokenInfoRows().");
+  var prefix = "token " + (n + 1) + " ";
+  var rows = [
+    row(prefix + "flags", kfast.flagNames(ti.flags,
+        kfast.OTP_FLAG_NAMES).join(", ") || "(none)",
+      ti.flags.indexOf(kfast.OTP_FLAG.SEPARATE_PIN_REQUIRED) !== -1
+        ? "separate-pin-required: the PIN travels in otp-pin, apart from " +
+          "the code — on iya-sts the PIN is the account's password"
+        : null, "otp-flags"),
+    row(prefix + "format", ti.format === null ? "(absent)" : ti.format + " " +
+        (kfast.OTP_FORMAT_NAMES[ti.format] || "?"), null, "otp-format"),
+    row(prefix + "length", ti.length, "digits the code has", "otp-length")
+  ];
+  if (ti.vendor) {
+    rows.push(row(prefix + "vendor", ti.vendor, null, "otp-vendor"));
+  }
+  if (ti.algId) {
+    rows.push(row(prefix + "algorithm", ti.algId, null, "otp-algorithm"));
+  }
+  if (ti.tokenId) {
+    rows.push(row(prefix + "tokenID", hexOf(ti.tokenId), null,
+        "otp-token-id"));
+  }
+  log.debug("Leaving otpTokenInfoRows().");
+  return rows;
+}
+
+function describeOtpChallenge(bytes) {
+  log.debug("Entering describeOtpChallenge().");
+  var chl = kfast.readOtpChallenge(bytes);
+  var rows = [
+    row("nonce", hexOf(chl.nonce), "comes back sealed under the armor key " +
+        "in the PA-OTP-REQUEST — the binding of the code to this exchange",
+        "otp-nonce"),
+    row("otp-service", chl.service, null, "otp-service")
+  ];
+  chl.tokenInfo.forEach(function (ti, n) {
+    rows = rows.concat(otpTokenInfoRows(ti, n));
+  });
+  log.debug("Leaving describeOtpChallenge().");
+  return {
+    title: "PA-OTP-CHALLENGE (RFC 6560) — the KDC asks for a code",
+    hook: "otp-challenge",
+    note: "Four-pass OTP: the KDC names the token it wants and a nonce; the " +
+      "client answers with PA-OTP-REQUEST inside the next armored request.",
+    rows: rows
+  };
+}
+
+async function describeOtpRequest(bytes, keys) {
+  log.debug("Entering describeOtpRequest().");
+  var req = kfast.readOtpRequest(bytes);
+  var rows = [
+    row("flags", kfast.flagNames(req.flags, kfast.OTP_FLAG_NAMES)
+        .join(", ") || "(none)", null, "otp-flags"),
+    row("otp-value", req.value === null ? "(absent)" : req.value,
+      "the authenticator code; it is spent by this exchange — a KDC refuses " +
+      "the same code twice", "otp-value"),
+    row("otp-pin", req.pin === null ? "(absent)" : "(" + req.pin.length +
+        " characters, not shown)",
+      "on iya-sts the PIN is the account's password, checked as its " +
+      "Kerberos key", "otp-pin"),
+    row("encData", req.encData.etype + " " + req.encData.etypeName,
+      "under the ARMOR key at key usage 45", "otp-enc-data")
+  ];
+  if (req.time) {
+    rows.push(row("otp-time", timeOf(req.time), null, "otp-time"));
+  }
+  var attempt = await tryDecrypt(req.encData, kfast.KEY_USAGE.PA_OTP_REQUEST,
+      keys, "Supply the FAST armor key to read the nonce inside.");
+  if (attempt.ok) {
+    try {
+      var enc = kfast.readOtpEncData(attempt.plain);
+      rows.push(enc.nonce
+        ? row("encData nonce", hexOf(enc.nonce), "the PA-OTP-CHALLENGE's " +
+            "nonce, returned under the armor key", "otp-nonce")
+        : row("encData timestamp", timeOf(enc.timestamp), "two-pass: a " +
+            "timestamp instead of a challenge's nonce", "otp-timestamp"));
+    } catch (e) {
+      log.debug("Caught in describeOtpRequest(): " + ((e && e.message) || e));
+      rows.push(row("encData", "decrypted, but does not parse", e.message));
+    }
+  } else {
+    rows.push(decryptionRow(attempt, "the FAST armor key"));
+  }
+  log.debug("Leaving describeOtpRequest().");
+  return {
+    title: "PA-OTP-REQUEST (RFC 6560) — the code and the PIN",
+    hook: "otp-request",
+    note: "Implicitly tagged, unlike the rest of Kerberos: RFC 6560's module " +
+      "is IMPLICIT TAGS.",
+    rows: rows
+  };
+}
+
+function describeCookie(pa) {
+  log.debug("Entering describeCookie().");
+  log.debug("Leaving describeCookie().");
+  return {
+    title: "PA-FX-COOKIE",
+    hook: "fx-cookie",
+    note: "Opaque state the KDC keeps on the client's side of the wire; a " +
+      "client echoes it, unopened, in its next armored request.",
+    rows: [row("cookie", prim.toBytes(pa.value).length + " bytes",
+        hexOf(pa.value, 24), "fx-cookie")]
+  };
+}
+
+// The padata inside a KrbFastReq or a KrbFastResponse: a row per entry, and
+// a section for each one worth opening.
+async function describeInnerPadata(list, keys, problems) {
+  log.debug("Entering describeInnerPadata().");
+  var rows = [];
+  var sections = [];
+  for (var i = 0; i < (list || []).length; i++) {
+    var pa = list[i];
+    rows.push(row(pa.typeName + " (" + pa.type + ")",
+        prim.toBytes(pa.value).length + " bytes"));
+    try {
+      if (pa.type === kfast.PA_TYPE.OTP_CHALLENGE) {
+        sections.push(describeOtpChallenge(pa.value));
+      } else if (pa.type === kfast.PA_TYPE.OTP_REQUEST) {
+        sections.push(await describeOtpRequest(pa.value, keys));
+      } else if (pa.type === msgs.PA_TYPE.FX_COOKIE) {
+        sections.push(describeCookie(pa));
+      } else if (pa.type === msgs.PA_TYPE.FX_ERROR) {
+        var inner = msgs.readKrbError(pa.value);
+        sections.push({
+          title: "PA-FX-ERROR — the KDC's real answer",
+          hook: "fx-error",
+          note: "Inside FAST the error the client acts on travels sealed; " +
+            "the outer KRB-ERROR is only its envelope.",
+          rows: [
+            row("error-code", inner.errorCode + " " + inner.error.name,
+                inner.error.meaning, "fx-error-code"),
+            row("e-text", inner.eText, null, "fx-error-text")
+          ]
+        });
+        if (inner.errorCode !== 25) {
+          problems.push("Inside FAST: " + inner.error.name +
+              (inner.eText ? " — " + inner.eText : ""));
+        }
+      } else if (pa.type === msgs.PA_TYPE.ETYPE_INFO2) {
+        sections.push({
+          title: "ETYPE-INFO2 (inside FAST)",
+          hook: "fast-etype-info2",
+          rows: msgs.readEtypeInfo2(pa.value).map(function (info) {
+            return row("etype " + info.etype + " " + info.etypeName,
+                "salt: " + JSON.stringify(info.salt));
+          })
+        });
+      }
+    } catch (e) {
+      log.debug("Caught in describeInnerPadata(): " + ((e && e.message) || e));
+      problems.push(pa.typeName + " inside FAST does not decode: " +
+          e.message);
+    }
+  }
+  log.debug("Leaving describeInnerPadata().");
+  return { rows: rows, sections: sections };
+}
+
+// PA-FX-FAST in a request: the armor, the req-checksum and the KrbFastReq.
+async function describeFastRequest(pa, outerBody, keys, problems) {
+  log.debug("Entering describeFastRequest().");
+  var fr = kfast.readFastRequest(pa.value);
+  var section = {
+    title: "PA-FX-FAST — the armored request (RFC 6113)",
+    hook: "fast-armored-request",
+    note: "The real padata travels in enc-fast-req under the ARMOR key, " +
+      "KRB-FX-CF2(subkey, armor TGT session key, \"subkeyarmor\", " +
+      "\"ticketarmor\").",
+    rows: [
+      row("armor-type", fr.armor ? fr.armor.type + (fr.armor.type ===
+          kfast.ARMOR_AP_REQUEST ? " (FX_FAST_ARMOR_AP_REQUEST)" : "") :
+          "(absent)", null, "fast-armor-type"),
+      row("req-checksum", "type " + fr.reqChecksum.type + ", " +
+          hexOf(fr.reqChecksum.checksum), "over the OUTER KDC-REQ-BODY, " +
+          "key usage 50", "fast-req-checksum"),
+      row("enc-fast-req", fr.encFastReq.etype + " " + fr.encFastReq.etypeName +
+          ", " + prim.toBytes(fr.encFastReq.cipher).length + " bytes",
+          "key usage 51", "fast-enc-fast-req")
+    ],
+    sections: []
+  };
+  if (fr.armor && fr.armor.type === kfast.ARMOR_AP_REQUEST) {
+    try {
+      var armorDoc = await describeApReq(msgs.readApReq(fr.armor.value), keys,
+          problems, {});
+      section.sections.push({
+        title: "The armor — an AP-REQ presenting the host's TGT",
+        hook: "fast-armor",
+        note: armorDoc.summary + ". Its Authenticator carries the subkey " +
+          "the armor key is made from.",
+        rows: [row("bytes", prim.toBytes(fr.armor.value).length + " bytes")],
+        sections: armorDoc.sections
+      });
+    } catch (e) {
+      log.debug("Caught in describeFastRequest(): " + ((e && e.message) || e));
+      problems.push("The FAST armor does not decode as an AP-REQ: " +
+          e.message);
+    }
+  }
+  var attempt = await tryDecrypt(fr.encFastReq, kfast.KEY_USAGE.FAST_ENC,
+      keys, "Supply the FAST armor key to open the KrbFastReq.");
+  if (!attempt.ok) {
+    section.rows.push(decryptionRow(attempt, "the FAST armor key"));
+    log.debug("Leaving describeFastRequest(). Sealed.");
+    return section;
+  }
+  var armorKey = attempt.usedKey;
+  if (outerBody && outerBody.raw) {
+    var ok = false;
+    try {
+      var profile = kcrypto.etypeById(armorKey.etype);
+      ok = fr.reqChecksum.type === profile.checksumType &&
+          await profile.verifyChecksum(armorKey.key,
+              kfast.KEY_USAGE.FAST_REQ_CHKSUM, outerBody.raw,
+              fr.reqChecksum.checksum);
+    } catch (e) {
+      log.debug("Caught in describeFastRequest(): " + ((e && e.message) || e));
+      ok = false;
+    }
+    section.rows.push(row("req-checksum verified", ok ? "yes" : "NO",
+        "under the armor key at key usage 50", "fast-req-checksum-ok"));
+    if (!ok) {
+      problems.push("The FAST req-checksum does not verify over the outer " +
+          "KDC-REQ-BODY under the armor key; a KDC refuses this request.");
+    }
+  }
+  try {
+    var inner = kfast.readFastReq(attempt.plain);
+    var innerPadata = await describeInnerPadata(inner.padata, keys, problems);
+    section.sections.push({
+      title: "KrbFastReq (decrypted)",
+      hook: "fast-req",
+      note: "Opened with " + (armorKey.label || "a supplied key") +
+          " at key usage 51.",
+      rows: [
+        row("fast-options", kfast.flagNames(inner.fastOptions,
+            kfast.FAST_OPTION_NAMES).join(", ") || "(none)",
+            "bits 0 to 15 are critical", "fast-options"),
+        row("req-body realm", inner.reqBody.realm, null, "fast-realm"),
+        row("req-body cname", principalOf(inner.reqBody.cname, null), null,
+            "fast-cname"),
+        row("req-body nonce", inner.reqBody.nonce, null, "fast-req-nonce")
+      ].concat(innerPadata.rows.length ? innerPadata.rows :
+          [row("padata", "(none)", "an armored request with no padata asks " +
+              "the KDC which methods it offers")]),
+      sections: innerPadata.sections
+    });
+  } catch (e) {
+    log.debug("Caught in describeFastRequest(): " + ((e && e.message) || e));
+    section.rows.push(row("KrbFastReq", "decrypted, but does not parse",
+        e.message));
+  }
+  log.debug("Leaving describeFastRequest().");
+  return section;
+}
+
+// PA-FX-FAST in a reply or an error's e-data: the KrbFastResponse. `ticket`,
+// when the reply carries one, is what KrbFastFinished's checksum covers.
+async function describeFastResponse(padata, keys, problems, ticket) {
+  log.debug("Entering describeFastResponse().");
+  var fx = kfast.find(padata, msgs.PA_TYPE.FX_FAST);
+  if (!fx || !prim.toBytes(fx.value).length) {
+    log.debug("Leaving describeFastResponse(). None.");
+    return null;
+  }
+  var sealed = kfast.readFastReply(fx.value);
+  var section = {
+    title: "PA-FX-FAST — the armored reply (RFC 6113)",
+    hook: "fast-response",
+    note: "A KrbFastResponse under the armor key at key usage 52.",
+    rows: [row("enc-fast-rep", sealed.etype + " " + sealed.etypeName + ", " +
+        prim.toBytes(sealed.cipher).length + " bytes", null,
+        "fast-enc-fast-rep")],
+    sections: []
+  };
+  var attempt = await tryDecrypt(sealed, kfast.KEY_USAGE.FAST_REP, keys,
+      "Supply the FAST armor key to open the KrbFastResponse.");
+  if (!attempt.ok) {
+    section.rows.push(decryptionRow(attempt, "the FAST armor key"));
+    log.debug("Leaving describeFastResponse(). Sealed.");
+    return section;
+  }
+  var rep;
+  try {
+    rep = kfast.readFastResponse(attempt.plain);
+  } catch (e) {
+    log.debug("Caught in describeFastResponse(): " + ((e && e.message) || e));
+    section.rows.push(row("KrbFastResponse", "decrypted, but does not parse",
+        e.message));
+    log.debug("Leaving describeFastResponse(). Unparsed.");
+    return section;
+  }
+  section.note = "Opened with " + (attempt.usedKey.label || "a supplied key") +
+      " at key usage 52.";
+  section.rows.push(row("nonce", rep.nonce, "must equal the request's",
+      "fast-nonce"));
+  section.rows.push(row("strengthen-key", rep.strengthenKey
+      ? rep.strengthenKey.etypeName + ", " + hexOf(rep.strengthenKey.key)
+      : "(absent)",
+    rep.strengthenKey ? "the reply key becomes KRB-FX-CF2(strengthen-key, " +
+      "reply key, \"strengthenkey\", \"replykey\")" : null,
+    "fast-strengthen-key"));
+  var innerPadata = await describeInnerPadata(rep.padata, keys, problems);
+  section.rows = section.rows.concat(innerPadata.rows);
+  section.sections = section.sections.concat(innerPadata.sections);
+  if (rep.finished) {
+    var fin = rep.finished;
+    var finRows = [
+      row("timestamp", timeOf(fin.timestamp), null, "fast-finished-time"),
+      row("crealm", fin.crealm, null, "fast-finished-crealm"),
+      row("cname", principalOf(fin.cname, fin.crealm), "the client name to " +
+          "use — the outer one may be hidden", "fast-finished-cname"),
+      row("ticket-checksum", "type " + fin.ticketChecksum.type + ", " +
+          hexOf(fin.ticketChecksum.checksum), "over the ticket, armor key, " +
+          "key usage 53", "fast-finished-ticket-checksum")
+    ];
+    if (ticket) {
+      var ok = false;
+      try {
+        var profile = kcrypto.etypeById(attempt.usedKey.etype);
+        ok = fin.ticketChecksum.type === profile.checksumType &&
+            await profile.verifyChecksum(attempt.usedKey.key,
+                kfast.KEY_USAGE.FAST_FINISHED, msgs.encTicket(ticket),
+                fin.ticketChecksum.checksum);
+      } catch (e) {
+        log.debug("Caught in describeFastResponse(): " +
+            ((e && e.message) || e));
+        ok = false;
+      }
+      finRows.push(row("ticket-checksum verified", ok ? "yes" : "NO",
+          ok ? "the ticket is the one the armored exchange issued" :
+              "a client MUST refuse this reply", "fast-finished-ok"));
+      if (!ok) {
+        problems.push("KrbFastFinished's ticket-checksum does not verify; " +
+            "RFC 6113 requires the client to refuse this reply.");
+      }
+    }
+    section.sections.push({
+      title: "KrbFastFinished",
+      hook: "fast-finished",
+      rows: finRows
+    });
+  }
+  log.debug("Leaving describeFastResponse().");
+  return section;
+}
+
+// What a ticket's authorization-data says about HOW its holder signed in:
+// RFC 8129's authentication indicators, inside RFC 7751's AD-CAMMAC.
+function describeIndicators(authorizationData) {
+  log.debug("Entering describeIndicators().");
+  var found = kfast.findCammacs(authorizationData);
+  if (!found.length) {
+    log.debug("Leaving describeIndicators(). None.");
+    return null;
+  }
+  var rows = [];
+  var n = 0;
+  found.forEach(function (c) {
+    if (c.error) {
+      rows.push(row("AD-CAMMAC", "does not decode", c.error));
+      return;
+    }
+    c.indicators.forEach(function (ind) {
+      rows.push(row("indicator", ind, ind === "otp"
+        ? "the holder signed in with a password AND an authenticator code " +
+          "(OTP pre-authentication inside FAST)" : null,
+        "authentication-indicator-" + n));
+      n += 1;
+    });
+    rows.push(row("kdc-verifier", c.cammac.kdcVerifier ? "type " +
+        c.cammac.kdcVerifier.mac.type : "(absent)", "made with the krbtgt " +
+        "key: only a KDC checks it"));
+    rows.push(row("svc-verifier", c.cammac.svcVerifier ? "type " +
+        c.cammac.svcVerifier.mac.type : "(absent)", "made with the " +
+        "service's key at key usage 64: what a service checks"));
+  });
+  if (!n) {
+    rows.unshift(row("indicators", "(none)"));
+  }
+  log.debug("Leaving describeIndicators().");
+  return {
+    title: "Authentication indicators (RFC 8129, in AD-CAMMAC)",
+    hook: "authentication-indicators",
+    rows: rows
+  };
+}
+
 async function describeKdcReq(req, input, keys, problems, known) {
   log.debug("Entering describeKdcReq().");
   var isTgs = req.msgType === msgs.MSG_TYPE.TGS_REQ;
@@ -1124,6 +1539,15 @@ async function describeKdcReq(req, input, keys, problems, known) {
         });
       } catch (e) {
         problems.push("PA-TGS-REQ does not decode as an AP-REQ: " + e.message);
+      }
+    }
+    if (pa.type === msgs.PA_TYPE.FX_FAST) {
+      try {
+        doc.sections.push(await describeFastRequest(pa, body, keys,
+            problems));
+      } catch (e) {
+        problems.push("PA-FX-FAST does not decode as a KrbFastArmoredReq: " +
+            e.message);
       }
     }
     if (pa.type === msgs.PA_TYPE.PAC_REQUEST) {
@@ -1255,6 +1679,18 @@ async function describeKdcRep(rep, keys, problems, known) {
             prim.toBytes(pa.value).length + " bytes");
       })
     });
+  }
+  if (kfast.find(rep.padata, msgs.PA_TYPE.FX_FAST)) {
+    try {
+      var fastSection = await describeFastResponse(rep.padata, keys, problems,
+          rep.ticket);
+      if (fastSection) {
+        doc.sections.push(fastSection);
+      }
+    } catch (e) {
+      problems.push("PA-FX-FAST does not decode as a KrbFastArmoredRep: " +
+          e.message);
+    }
   }
   // ORDER OF WORK, which is not the order of display.
   //
@@ -1651,6 +2087,31 @@ function describeKrbError(e, problems) {
   return doc;
 }
 
+// An error from a FAST exchange carries its real content in e-data's
+// PA-FX-FAST. describeKrbError() is synchronous and stays so; this opens the
+// envelope afterwards and appends what it holds.
+async function describeArmoredError(doc, e, keys, problems) {
+  log.debug("Entering describeArmoredError().");
+  if (!e.eDataPaData || !kfast.find(e.eDataPaData, msgs.PA_TYPE.FX_FAST)) {
+    log.debug("Leaving describeArmoredError(). Not armored.");
+    return doc;
+  }
+  try {
+    var section = await describeFastResponse(e.eDataPaData, keys, problems,
+        null);
+    if (section) {
+      section.title = "PA-FX-FAST — the armored error (RFC 6113)";
+      doc.sections.push(section);
+    }
+  } catch (err) {
+    log.debug("Caught in describeArmoredError(): " +
+        ((err && err.message) || err));
+    problems.push("PA-FX-FAST in e-data does not decode: " + err.message);
+  }
+  log.debug("Leaving describeArmoredError().");
+  return doc;
+}
+
 // ---------------------------------------------------------------------------
 // The entry point.
 // ---------------------------------------------------------------------------
@@ -1778,7 +2239,9 @@ async function describeKerberosMessage(bytes, keys, problems, id, A, known) {
     return { title: "AP-REP", note: repDoc.summary, sections: repDoc.sections };
   }
   if (id && id.applicationNumber === A.KRB_ERROR) {
-    var errDoc = describeKrbError(msgs.readKrbError(bytes), problems);
+    var mechError = msgs.readKrbError(bytes);
+    var errDoc = describeKrbError(mechError, problems);
+    await describeArmoredError(errDoc, mechError, keys, problems);
     log.debug("Leaving describeKerberosMessage(). KRB-ERROR.");
     return {
       title: "KRB-ERROR",
@@ -2028,7 +2491,9 @@ async function describe(input, options) {
       } else if (n === A.AP_REP) {
         doc = await describeApRep(msgs.readApRep(bytes), keys);
       } else if (n === A.KRB_ERROR) {
-        doc = describeKrbError(msgs.readKrbError(bytes), problems);
+        var krbError = msgs.readKrbError(bytes);
+        doc = describeKrbError(krbError, problems);
+        await describeArmoredError(doc, krbError, keys, problems);
       } else if (n === A.TICKET) {
         doc = {
           kind: "Ticket",
@@ -2349,6 +2814,10 @@ async function describeDelegatedTicket(ticketInput, keys) {
       }
     }
   }
+  // The RFC 8129 indicators are in the same enc-part, so the key that opened
+  // it shows them too: a ticket bought with a TGT from FAST and OTP carries
+  // "otp", and the TGT itself cannot show it, being sealed under krbtgt.
+  var indicators = describeIndicators(part.authorizationData || []);
   log.debug("Leaving describeDelegatedTicket(). opened.");
   return {
     opened: true,
@@ -2357,7 +2826,8 @@ async function describeDelegatedTicket(ticketInput, keys) {
       title: "The delegated ticket, as " + whose + " would read it",
       hook: "delegation-summary",
       note: "Opened with " + (attempt.usedKey.label || "a held key") + ".",
-      rows: rows
+      rows: rows,
+      sections: indicators ? [indicators] : []
     }
   };
 }

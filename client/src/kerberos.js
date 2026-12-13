@@ -56,6 +56,11 @@ var asn1 = require("./krb5_asn1.js");
 var msgs = require("./krb5_messages.js");
 var kcrypto = require("./krb5_crypto.js");
 var describer = require("./krb5_describe.js");
+// FAST armor and OTP pre-authentication (step 3), and the keytab reader and
+// `kinit -k` the armor TGT comes from — the delegation page's (#670).
+var kfast = require("./krb5_fast.js");
+var client = require("./krb5_client.js");
+var keytabReader = require("./krb5_keytab.js");
 // The shared DOM half, the credential cache and the relay calls. These were
 // copied into this file and into kerberos_decoder.js before the TGS and AP
 // pages made it four copies; the cache in particular has three writers now
@@ -246,42 +251,54 @@ function freshNonce() {
   return lastNonce;
 }
 
-function buildAsReq(padata) {
-  log.debug("Entering buildAsReq().");
+// The KDC-REQ-BODY the fields describe, with a fresh nonce. Step 3 sends it
+// inside FAST as well as outside it, so it is built once here.
+function asReqBody() {
+  log.debug("Entering asReqBody().");
   var realm = val("krb_realm").trim();
   var principal = msgs.parsePrincipal(val("krb_principal").trim(),
       msgs.NAME_TYPE.PRINCIPAL);
   var lifetime = parseInt(val("krb_lifetime"), 10) || 10;
+  log.debug("Leaving asReqBody().");
+  return {
+    kdcOptions: requestedOptions(),
+    cname: { type: principal.type, name: principal.name },
+    realm: realm,
+    sname: { type: msgs.NAME_TYPE.SRV_INST, name: ["krbtgt", realm] },
+    till: new Date(Date.now() + lifetime * 3600 * 1000),
+    rtime: checked("krb_opt_renewable") ? new Date(Date.now() +
+        7 * 24 * 3600 * 1000) : null,
+    nonce: freshNonce(),
+    etypes: requestedEtypes()
+  };
+}
+
+// PA-PAC-REQUEST has THREE states and only two of them are a checkbox, so
+// the mapping matters. Ticked sends include-pac=TRUE and unticked sends
+// include-pac=FALSE — an explicit decline, which is what actually gets a
+// ticket with no PAC in it. Omitting the padata altogether is the third
+// state and means "the KDC decides", and Active Directory decides to
+// include one; a control that omitted it while offering to show you a
+// ticket without a PAC would hand you a ticket with one. That difference is
+// visible in the reply: an implicitly-granted PAC says
+// PAC_WAS_GIVEN_IMPLICITLY in PAC_ATTRIBUTES_INFO rather than
+// PAC_WAS_REQUESTED.
+function pacRequest() {
+  log.debug("Entering pacRequest().");
+  log.debug("Leaving pacRequest().");
+  return {
+    type: msgs.PA_TYPE.PAC_REQUEST,
+    value: msgs.encPaPacRequest(checked("krb_opt_pac"))
+  };
+}
+
+function buildAsReq(padata) {
+  log.debug("Entering buildAsReq().");
   log.debug("Leaving buildAsReq().");
   return msgs.encKdcReq({
     msgType: msgs.MSG_TYPE.AS_REQ,
-    // PA-PAC-REQUEST has THREE states and only two of them are a checkbox, so
-    // the mapping matters. Ticked sends include-pac=TRUE and unticked sends
-    // include-pac=FALSE — an explicit decline, which is what actually gets a
-    // ticket with no PAC in it. Omitting the padata altogether is the third
-    // state and means "the KDC decides", and Active Directory decides to
-    // include one; a control that omitted it while offering to show you a
-    // ticket without a PAC would hand you a ticket with one. That difference is
-    // visible in the reply: an implicitly-granted PAC says
-    // PAC_WAS_GIVEN_IMPLICITLY in PAC_ATTRIBUTES_INFO rather than
-    // PAC_WAS_REQUESTED.
-    padata: (padata || []).concat([
-      {
-        type: msgs.PA_TYPE.PAC_REQUEST,
-        value: msgs.encPaPacRequest(checked("krb_opt_pac"))
-      }
-    ]),
-    reqBody: {
-      kdcOptions: requestedOptions(),
-      cname: { type: principal.type, name: principal.name },
-      realm: realm,
-      sname: { type: msgs.NAME_TYPE.SRV_INST, name: ["krbtgt", realm] },
-      till: new Date(Date.now() + lifetime * 3600 * 1000),
-      rtime: checked("krb_opt_renewable") ? new Date(Date.now() +
-          7 * 24 * 3600 * 1000) : null,
-      nonce: freshNonce(),
-      etypes: requestedEtypes()
-    }
+    padata: (padata || []).concat([pacRequest()]),
+    reqBody: asReqBody()
   });
 }
 
@@ -305,6 +322,23 @@ function beginAsOperation(operation) {
     statusId: "krb_as_status"
   });
   log.debug("Leaving beginAsOperation().");
+}
+
+// Step 3's exchanges, on step 3's own status line. A function of its own
+// rather than a parameter, because tests/krb5_operation_history.js reads the
+// status ids each bundle opens rows against out of the source.
+function beginFastOperation(operation, principal) {
+  log.debug("Entering beginFastOperation(). " + operation);
+  var realm = val("krb_realm").trim();
+  ophistory.begin({
+    operation: operation,
+    principal: principal || (val("krb_principal").trim() +
+        (realm ? "@" + realm : "")),
+    target: val("krb_kdc_host").trim() + ":" + (val("krb_kdc_port") || "88") +
+        "/" + (val("krb_transport") || "tcp"),
+    statusId: "krb_fast_status"
+  });
+  log.debug("Leaving beginFastOperation().");
 }
 
 // What the KDC told us in the last PREAUTH_REQUIRED: the etypes, salts and
@@ -575,8 +609,50 @@ function clientKeyList(clientKey) {
   return [{
     etype: clientKey.etype,
     key: clientKey.key,
-    label: "the password with salt " + JSON.stringify(clientKey.salt)
+    label: clientKey.label ||
+        "the password with salt " + JSON.stringify(clientKey.salt)
   }];
+}
+
+// Keep a TGT the KDC issued: in the slot the TGS page spends, in the history,
+// and on screen. Steps 2 and 3 both end here, so a TGT from FAST and OTP is
+// in the same cache as one from a password and the TGS page cannot tell them
+// apart.
+function storeIssuedTgt(rep, part) {
+  log.debug("Entering storeIssuedTgt().");
+  // What is kept about the ticket, and it is deliberately EVERYTHING the KDC
+  // reported about it rather than only what this page's summary table shows.
+  // Those values are the ticket's own contents — the KDC repeats them in the
+  // enc-part because the client cannot read the ticket — so keeping them is
+  // what lets the Ticket pane show the inside of a TGT with no service key
+  // anywhere. See renderTicketDetail(). `starttime` and the etype's NAME are
+  // here for that reason and for no other; a reader who has to translate "18"
+  // is a reader the page has failed.
+  var entry = {
+    realm: rep.crealm,
+    client: msgs.principalToString(rep.cname, rep.crealm),
+    service: msgs.principalToString(part.sname, part.srealm),
+    ticket: bytesToB64(rep.ticket.raw),
+    sessionKey: prim.toHex(part.key.key),
+    sessionKeyEtype: part.key.etype,
+    sessionKeyEtypeName: kcrypto.etypeName(part.key.etype),
+    flags: msgs.ticketFlagNames(part.flags),
+    authtime: part.authtime.toISOString(),
+    starttime: part.starttime ? part.starttime.toISOString() : null,
+    endtime: part.endtime.toISOString(),
+    renewTill: part.renewTill ? part.renewTill.toISOString() : null,
+    storedAt: new Date().toISOString()
+  };
+  saveCache(entry);
+  // Into the history as well as into the live slot. Both, not one then the
+  // other: the history is what makes an earlier ticket reachable, and a ticket
+  // that was issued and never recorded is one the pane at the bottom will deny
+  // ever existed.
+  panes.recordTicket(entry);
+  renderCache(entry);
+  tickets.refresh();
+  log.debug("Leaving storeIssuedTgt().");
+  return entry;
 }
 
 // Read a reply, and if it is a ticket, open it with the client key and store
@@ -642,37 +718,7 @@ async function completeWithReply(replyBytes, clientKey) {
     return;
   }
 
-  // What is kept about the ticket, and it is deliberately EVERYTHING the KDC
-  // reported about it rather than only what this page's summary table shows.
-  // Those values are the ticket's own contents — the KDC repeats them in the
-  // enc-part because the client cannot read the ticket — so keeping them is
-  // what lets the Ticket pane show the inside of a TGT with no service key
-  // anywhere. See renderTicketDetail(). `starttime` and the etype's NAME are
-  // here for that reason and for no other; a reader who has to translate "18"
-  // is a reader the page has failed.
-  var entry = {
-    realm: rep.crealm,
-    client: msgs.principalToString(rep.cname, rep.crealm),
-    service: msgs.principalToString(part.sname, part.srealm),
-    ticket: bytesToB64(rep.ticket.raw),
-    sessionKey: prim.toHex(part.key.key),
-    sessionKeyEtype: part.key.etype,
-    sessionKeyEtypeName: kcrypto.etypeName(part.key.etype),
-    flags: msgs.ticketFlagNames(part.flags),
-    authtime: part.authtime.toISOString(),
-    starttime: part.starttime ? part.starttime.toISOString() : null,
-    endtime: part.endtime.toISOString(),
-    renewTill: part.renewTill ? part.renewTill.toISOString() : null,
-    storedAt: new Date().toISOString()
-  };
-  saveCache(entry);
-  // Into the history as well as into the live slot. Both, not one then the
-  // other: the history is what makes an earlier ticket reachable, and a ticket
-  // that was issued and never recorded is one the pane at the bottom will deny
-  // ever existed.
-  panes.recordTicket(entry);
-  renderCache(entry);
-  tickets.refresh();
+  var entry = storeIssuedTgt(rep, part);
   status("krb_as_status",
     "A TGT for " + entry.client + " was issued and stored, valid until " +
         entry.endtime + ". " +
@@ -684,6 +730,352 @@ async function completeWithReply(replyBytes, clientKey) {
   log.debug("Leaving completeWithReply(). ticket stored.");
 }
 
+
+// ---------------------------------------------------------------------------
+// Step 3: FAST armor (RFC 6113) and OTP pre-authentication (RFC 6560).
+//
+// Everything here is held in THIS PAGE'S MEMORY and nowhere else: the armor
+// keytab's keys, the armor TGT and its session key, the KDC's challenge and
+// cookie. None of it goes to sessionStorage or localStorage, none of it is a
+// ticket the TGS page should spend — the armor TGT belongs to a host, not to
+// the person signing in — and a reload forgets all of it, which is the
+// point: a keytab is a long-term credential.
+//
+// The flow is the one MIT's `kinit -T armor-ccache` performs:
+//   1. `kinit -k`: the armor principal's TGT, from its keytab key.
+//   2. An armored AS-REQ with no padata. The KDC answers PREAUTH_REQUIRED
+//      INSIDE the armor, with PA-OTP-CHALLENGE (its nonce, the token it
+//      wants) and a PA-FX-COOKIE to echo.
+//   3. An armored AS-REQ with PA-OTP-REQUEST — the code, step 2's password
+//      as the PIN, the challenge's nonce under the armor key — and the
+//      cookie. The AS-REP is sealed under the armor key strengthened by the
+//      KDC's strengthen-key, and its KrbFastFinished must verify before the
+//      TGT is stored.
+// A fresh armor (a new subkey, so a new armor key) is made for every
+// request: the KDC keeps a replay cache of the armor's Authenticators.
+// ---------------------------------------------------------------------------
+var fast = {
+  keytabs: {},
+  armorTgt: null,
+  offers: null,
+  offeredAt: 0
+};
+
+function fastSend(bytes) {
+  log.debug("Entering fastSend().");
+  log.debug("Leaving fastSend().");
+  return sendToKdc(bytes).then(function (result) {
+    return result.reply;
+  });
+}
+
+function setFastButtons() {
+  log.debug("Entering setFastButtons().");
+  var armorButton = el("krb_fast_armor_button");
+  if (armorButton) {
+    armorButton.disabled = !Object.keys(fast.keytabs).length;
+  }
+  ["krb_fast_probe_button", "krb_fast_otp_button"].forEach(function (id) {
+    var b = el(id);
+    if (b) {
+      b.disabled = !fast.armorTgt;
+    }
+  });
+  log.debug("Leaving setFastButtons().");
+}
+
+async function onFastKeytab() {
+  log.debug("Entering onFastKeytab().");
+  var input = el("krb_fast_keytab");
+  var file = input && input.files && input.files[0];
+  if (!file) {
+    log.debug("Leaving onFastKeytab(). No file.");
+    return false;
+  }
+  var loaded = [];
+  var problem = null;
+  if (file.size > keytabReader.MAX_KEYTAB_BYTES) {
+    problem = file.name + " is larger than " + keytabReader.MAX_KEYTAB_BYTES +
+        " bytes";
+  } else {
+    try {
+      var parsed = keytabReader.parseKeytab(new Uint8Array(
+          await file.arrayBuffer()));
+      fast.keytabs = {};
+      (parsed.entries || []).forEach(function (e) {
+        var principal = e.components.join("/");
+        var id = principal + "@" + e.realm;
+        if (fast.keytabs[id]) {
+          return;
+        }
+        var keys = client.keytabKeysFor(parsed.entries, principal, e.realm);
+        if (keys.length) {
+          fast.keytabs[id] = { id: id, principal: principal, realm: e.realm,
+            keys: keys };
+          loaded.push(id);
+        }
+      });
+    } catch (e) {
+      log.debug("Caught in onFastKeytab(): " + ((e && e.message) || e));
+      problem = file.name + ": " + e.message;
+    }
+  }
+  // Cleared so the same file can be chosen again; the keys are in memory.
+  input.value = "";
+  var select = el("krb_fast_armor_principal");
+  if (select) {
+    clear(select);
+    loaded.sort().forEach(function (id) {
+      var option = make("option", null, id);
+      option.value = id;
+      select.appendChild(option);
+    });
+  }
+  fast.armorTgt = null;
+  setFastButtons();
+  if (problem || !loaded.length) {
+    status("krb_fast_armor_status", "No armor key loaded: " + (problem ||
+        "the keytab holds no AES or RC4 key this page can use") + ".",
+        "krb-bad");
+    log.debug("Leaving onFastKeytab(). Nothing loaded.");
+    return false;
+  }
+  status("krb_fast_armor_status", "Loaded the keys for " + loaded.join(", ") +
+      ", in this page's memory only. Next: get the armor TGT.", "krb-good");
+  log.debug("Leaving onFastKeytab(). " + loaded.length);
+  return true;
+}
+
+// `kinit -k` for the armor principal. Its exchange is drawn in the panes like
+// any other, opened with the keytab key.
+async function onFastArmor() {
+  log.debug("Entering onFastArmor().");
+  var chosen = fast.keytabs[val("krb_fast_armor_principal")];
+  beginFastOperation(ophistory.OPS.AS_KEYTAB, chosen ? chosen.id : null);
+  if (!chosen) {
+    status("krb_fast_status", "Load a host or service keytab and choose its " +
+        "principal first.", "krb-bad");
+    return false;
+  }
+  status("krb_fast_status", "kinit -k for " + chosen.id + "…", "krb-pending");
+  var out;
+  try {
+    out = await client.keytabAsExchange({ send: fastSend,
+      principal: chosen.principal, realm: chosen.realm, keys: chosen.keys });
+  } catch (e) {
+    log.debug("Caught in onFastArmor(): " + ((e && e.message) || e));
+    status("krb_fast_status", "The armor TGT could not be requested: " +
+        e.message, "krb-bad");
+    return false;
+  }
+  var last = out.second || out.first;
+  if (last) {
+    await renderMessage("krb_request_pane", "Sent", last.request,
+        chosen.keys);
+    await renderMessage("krb_reply_pane", "Received", last.reply,
+        chosen.keys);
+  }
+  if (!out.tgt || !out.tgt.ok) {
+    status("krb_fast_status", "No armor TGT for " + chosen.id + ": " +
+        (out.error || (out.tgt && out.tgt.error) || "the KDC refused it"),
+        "krb-bad");
+    log.debug("Leaving onFastArmor(). Refused.");
+    return false;
+  }
+  fast.armorTgt = out.tgt;
+  fast.offers = null;
+  setFastButtons();
+  status("krb_fast_armor_status", "Armor TGT for " + chosen.id + " (" +
+      kcrypto.etypeName(out.tgt.etype) + " session key), valid until " +
+      out.tgt.endtime.toISOString() + ". Held in memory, not in the ticket " +
+      "cache.", "krb-good");
+  status("krb_fast_status", "The armor TGT is in hand. Next: an armored " +
+      "AS-REQ for " + val("krb_principal").trim() + ".", "krb-ok");
+  log.debug("Leaving onFastArmor().");
+  return true;
+}
+
+// The keys the panes open the armored messages with, labelled.
+function fastKeys(armor, extra) {
+  log.debug("Entering fastKeys().");
+  var keys = [
+    { etype: armor.armorKey.etype, key: armor.armorKey.key,
+      label: "the FAST armor key" },
+    { etype: armor.sessionKey.etype, key: armor.sessionKey.key,
+      label: "the armor TGT's session key" }
+  ];
+  log.debug("Leaving fastKeys().");
+  return keys.concat(extra || []);
+}
+
+function krbErrorText(e) {
+  log.debug("Entering krbErrorText().");
+  log.debug("Leaving krbErrorText().");
+  return e.error.name + " (" + e.errorCode + ")" +
+      (e.eText ? " — " + e.eText : "");
+}
+
+// An armored AS-REQ with no padata, to learn what the KDC offers.
+async function fastProbe() {
+  log.debug("Entering fastProbe().");
+  var armor = await kfast.buildArmor({ tgt: fast.armorTgt });
+  var body = asReqBody();
+  var result = await kfast.armoredAsExchange({ send: fastSend, armor: armor,
+    reqBody: body, padata: [pacRequest()] });
+  await renderMessage("krb_request_pane", "Sent", result.request,
+      fastKeys(armor));
+  await renderMessage("krb_reply_pane", "Received", result.reply,
+      fastKeys(armor));
+  log.debug("Leaving fastProbe().");
+  return result;
+}
+
+async function onFastProbe() {
+  log.debug("Entering onFastProbe().");
+  beginFastOperation(ophistory.OPS.AS_FAST_PROBE);
+  if (!fast.armorTgt) {
+    status("krb_fast_status", "Get the armor TGT first.", "krb-bad");
+    return false;
+  }
+  status("krb_fast_status", "Sending an armored AS-REQ with no " +
+      "pre-authentication…", "krb-pending");
+  var result;
+  try {
+    result = await fastProbe();
+  } catch (e) {
+    log.debug("Caught in onFastProbe(): " + ((e && e.message) || e));
+    status("krb_fast_status", "The armored request failed: " + e.message,
+        "krb-bad");
+    return false;
+  }
+  var opened = result.opened;
+  if (opened.kind !== "KRB-ERROR" || !opened.armored ||
+      opened.error.errorCode !== 25) {
+    fast.offers = null;
+    status("krb_fast_status", opened.kind === "KRB-ERROR"
+      ? "The KDC refused the armored request: " +
+          krbErrorText(opened.error) +
+          (opened.armored ? "" : ". It was not armored, so the KDC did not " +
+            "accept the armor — check the armor TGT's realm and lifetime.")
+      : "The KDC issued a ticket with no pre-authentication at all.",
+      "krb-bad");
+    log.debug("Leaving onFastProbe(). Not the expected refusal.");
+    return false;
+  }
+  fast.offers = kfast.offersOf(opened);
+  fast.offeredAt = Date.now();
+  var chl = fast.offers.challenge;
+  if (!chl) {
+    status("krb_fast_status", "KDC_ERR_PREAUTH_REQUIRED inside the armor, " +
+        "with no PA-OTP-CHALLENGE: this KDC holds no authenticator app for " +
+        val("krb_principal").trim() + ".", "krb-warn");
+    log.debug("Leaving onFastProbe(). No OTP offered.");
+    return true;
+  }
+  var token = chl.tokenInfo[0] || {};
+  status("krb_fast_status", "KDC_ERR_PREAUTH_REQUIRED inside the armor, " +
+      "with a PA-OTP-CHALLENGE" + (chl.service ? " from " + chl.service : "") +
+      (token.length ? " for a " + token.length + "-digit code" : "") +
+      " and a PA-FX-COOKIE. Next: the code.", "krb-ok");
+  log.debug("Leaving onFastProbe().");
+  return true;
+}
+
+async function onFastOtp() {
+  log.debug("Entering onFastOtp().");
+  beginFastOperation(ophistory.OPS.AS_FAST_OTP);
+  var code = val("krb_otp_code").trim();
+  var pin = val("krb_password");
+  if (!fast.armorTgt) {
+    status("krb_fast_status", "Get the armor TGT first.", "krb-bad");
+    return false;
+  }
+  if (!/^[0-9]{4,10}$/.test(code)) {
+    status("krb_fast_status", "Type the authenticator app's current code.",
+        "krb-bad");
+    return false;
+  }
+  if (!pin) {
+    status("krb_fast_status", "Step 2's Password goes with the code as its " +
+        "PIN (otp-pin). It is sealed inside the armor and never reaches the " +
+        "api in the clear.", "krb-bad");
+    return false;
+  }
+  status("krb_fast_status", "Sending an armored AS-REQ with PA-OTP-REQUEST…",
+      "krb-pending");
+  var issued;
+  var armor;
+  try {
+    // A challenge is good for the KDC's cookie lifetime and answered once;
+    // ask afresh unless one arrived in the last minute and is unused.
+    if (!fast.offers || !fast.offers.challenge ||
+        Date.now() - fast.offeredAt > 60000) {
+      var probe = await fastProbe();
+      fast.offers = (probe.opened.kind === "KRB-ERROR" &&
+          probe.opened.armored) ? kfast.offersOf(probe.opened) : null;
+      fast.offeredAt = Date.now();
+    }
+    if (!fast.offers || !fast.offers.challenge) {
+      status("krb_fast_status", "The KDC offered no PA-OTP-CHALLENGE, so " +
+          "there is nothing to answer with a code.", "krb-bad");
+      log.debug("Leaving onFastOtp(). No challenge.");
+      return false;
+    }
+    var offers = fast.offers;
+    fast.offers = null;
+    armor = await kfast.buildArmor({ tgt: fast.armorTgt });
+    var otp = await kfast.buildOtpRequest({ armorKey: armor.armorKey,
+      challenge: offers.challenge, code: code, pin: pin });
+    var padata = [otp];
+    if (offers.cookie) {
+      padata.push(offers.cookie);
+    }
+    padata.push(pacRequest());
+    issued = await kfast.armoredAsExchange({ send: fastSend, armor: armor,
+      reqBody: asReqBody(), padata: padata });
+  } catch (e) {
+    log.debug("Caught in onFastOtp(): " + ((e && e.message) || e));
+    status("krb_fast_status", "The armored request failed: " + e.message,
+        "krb-bad");
+    return false;
+  }
+  await renderMessage("krb_request_pane", "Sent", issued.request,
+      fastKeys(armor));
+  var opened = issued.opened;
+  if (opened.kind === "KRB-ERROR") {
+    await renderMessage("krb_reply_pane", "Received", issued.reply,
+        fastKeys(armor));
+    status("krb_fast_status", "Refused: " + krbErrorText(opened.error) +
+        (opened.error.errorCode === 24 ? ". A code is spent once; wait for " +
+          "the next one before trying again." : ""), "krb-bad");
+    log.debug("Leaving onFastOtp(). Refused.");
+    return false;
+  }
+  var read;
+  try {
+    // RFC 6560 section 3.6: the reply key of an OTP exchange is the armor
+    // key; openArmoredAsRep() strengthens it and checks the
+    // KrbFastFinished and both nonces.
+    read = await kfast.openArmoredAsRep(opened, armor.armorKey, issued.nonce);
+  } catch (e) {
+    log.debug("Caught in onFastOtp(): " + ((e && e.message) || e));
+    await renderMessage("krb_reply_pane", "Received", issued.reply,
+        fastKeys(armor));
+    status("krb_fast_status", "A ticket arrived and was NOT stored: " +
+        e.message, "krb-bad");
+    return false;
+  }
+  await renderMessage("krb_reply_pane", "Received", issued.reply,
+      fastKeys(armor, [{ etype: read.replyKey.etype, key: read.replyKey.key,
+        label: "the strengthened reply key" }]));
+  var entry = storeIssuedTgt(opened.rep, read.part);
+  status("krb_fast_status", "A TGT for " + entry.client + " was issued on " +
+      "FAST armor with a password and an authenticator code, and stored, " +
+      "valid until " + entry.endtime + ". Its flags: " +
+      entry.flags.join(", ") + ".", "krb-ok");
+  log.debug("Leaving onFastOtp(). Stored.");
+  return true;
+}
 
 function renderCache(entry) {
   log.debug("Entering renderCache().");
@@ -943,7 +1335,8 @@ function reportEnvironment() {
           "Decoder page does work " +
       "on this build — it parses bytes you already have.";
     note.appendChild(pane);
-    ["krb_noreauth_button", "krb_preauth_button"].forEach(function (id) {
+    ["krb_noreauth_button", "krb_preauth_button", "krb_fast_armor_button",
+      "krb_fast_probe_button", "krb_fast_otp_button"].forEach(function (id) {
       var b = el(id);
       if (b) b.disabled = true;
     });
@@ -1023,6 +1416,24 @@ window.onload = function () {
   if (forget) forget.addEventListener("click", onForget);
   var box = el("krb_save_ccache");
   if (box) box.addEventListener("change", onSaveCacheChanged);
+  // Step 3: FAST armor and OTP.
+  var fastKeytab = el("krb_fast_keytab");
+  if (fastKeytab) {
+    fastKeytab.addEventListener("change", function () {
+      onFastKeytab();
+    });
+  }
+  [["krb_fast_armor_button", onFastArmor],
+    ["krb_fast_probe_button", onFastProbe],
+    ["krb_fast_otp_button", onFastOtp]].forEach(function (pair) {
+    var b = el(pair[0]);
+    if (b) {
+      b.addEventListener("click", function () {
+        pair[1]();
+      });
+    }
+  });
+  setFastButtons();
   status("krb_as_status", "Step 1 asks the KDC for a ticket with no " +
       "pre-authentication, which is " +
     "how the salt is discovered.", null);
@@ -1030,6 +1441,10 @@ window.onload = function () {
 };
 
 module.exports = {
+  onFastKeytab: onFastKeytab,
+  onFastArmor: onFastArmor,
+  onFastProbe: onFastProbe,
+  onFastOtp: onFastOtp,
   onRequestWithoutPreAuth: onRequestWithoutPreAuth,
   onRequestWithPreAuth: onRequestWithPreAuth,
   onForget: onForget

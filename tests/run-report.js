@@ -2377,6 +2377,21 @@ function buildJobs() {
     env: {},
   });
 
+  // FAST armor (RFC 6113) and OTP pre-authentication (RFC 6560) — the AS
+  // page's step 3. PRF and KRB-FX-CF2 against MIT's vectors (every FAST key
+  // is a CF2), RFC 6560's IMPLICIT tags as hand-written bytes, every
+  // structure cross-checked against iya-sts's own codec in both directions,
+  // the describer opening the armored request, reply and error and never
+  // showing the OTP PIN, and an armored exchange against iya-sts's KDC in
+  // process: an armor TGT from a keytab key, the armored PREAUTH_REQUIRED
+  // and its cookie, a strengthened AS-REP whose KrbFastFinished verifies.
+  // Node only, never skipped.
+  jobs.push({
+    name: "Kerberos FAST armor and OTP pre-authentication (RFC 6113, RFC 6560, RFC 8129)",
+    script: "krb5_fast_otp.js",
+    env: {},
+  });
+
   // The Kerberos Decoder PAGE (client/public/kerberos_decoder.html). The content
   // it shows is already covered without a browser by krb5_describe_output.js, so
   // this job covers only what needs one:

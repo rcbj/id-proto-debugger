@@ -57,6 +57,22 @@ JWT's nested `act` — with `ProxyRestriction` and `OneTimeUse`, and every
 field carries a `data-field` or `data-claim` hook. No new stored key.
 [WS-Trust reference](wstrust/reference.md#token-details-and-its-hooks).
 
+### Kerberos: FAST armor and an authenticator code in the AS exchange
+
+The Kerberos AS page has a **step 3**, for a KDC that refuses a password
+alone to anyone holding a second factor (iya-sts in product mode answers
+`KDC_ERR_POLICY`). It armors the AS exchange with RFC 6113 FAST — the armor
+TGT comes from a host or service keytab loaded on the page and kept in its
+memory only — receives the KDC's RFC 6560 OTP challenge, and answers it with
+the authenticator code (step 2's new **Authenticator code** field) and the
+password as the PIN. The TGT lands in the same ticket cache the TGS and
+delegation pages use, once its `KrbFastFinished` verifies. The request and
+reply panes open the armored request, the challenge, the `KrbFastResponse`
+and the strengthened reply, with `data-section` and `data-field` hooks; the
+PIN is never drawn. A service ticket the TGT buys shows iya-sts's `otp`
+authentication indicator (RFC 8129) when opened with that service's key.
+[Kerberos](kerberos.md#fast-armor-and-a-second-factor-step-3-of-the-as-page).
+
 ### Kerberos: MS-KKDCP, the KDC proxy, as a transport
 
 The AS, TGS and delegation pages offer a third **Transport**,
