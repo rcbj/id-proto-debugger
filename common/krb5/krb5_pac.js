@@ -110,6 +110,12 @@ var AD_TYPE = {
   KDC_ISSUED: 4,
   AND_OR: 5,
   MANDATORY_FOR_KDC: 8,
+  // RFC 6113's two FAST markers, RFC 7751's container and RFC 8129's
+  // authentication indicator, which iya-sts puts in a ticket bought with OTP.
+  FX_FAST_ARMOR: 71,
+  FX_FAST_USED: 72,
+  CAMMAC: 96,
+  AUTHENTICATION_INDICATOR: 97,
   WIN2K_PAC: 128,
   ETYPE_NEGOTIATION: 129,
   TOKEN_RESTRICTIONS: 141,
@@ -123,6 +129,10 @@ var AD_TYPE_NAMES = {
   4: "AD-KDCIssued",
   5: "AD-AND-OR",
   8: "AD-MANDATORY-FOR-KDC",
+  71: "AD-fx-fast-armor",
+  72: "AD-fx-fast-used",
+  96: "AD-CAMMAC",
+  97: "AD-AUTHENTICATION-INDICATOR",
   128: "AD-WIN2K-PAC",
   129: "AD-ETYPE-NEGOTIATION",
   141: "KERB-AD-RESTRICTION-ENTRY",

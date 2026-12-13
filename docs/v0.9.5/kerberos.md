@@ -160,6 +160,7 @@ What the api still checks over MS-KKDCP: the payload must be an AS-REQ or a TGS-
 | `krb5_client.js` | The client half: TGS requests, AP requests, S4U, renewals, forwarding |
 | `krb5_describe.js` | "Here are these bytes, explained" — the decoder page's whole content, with no DOM in it |
 | `krb5_keytab.js` | Keytabs, in both byte orders |
+| `krb5_fast.js` | RFC 6113 FAST (the armor, `KrbFastReq`, `KrbFastResponse`, `KrbFastFinished`, the strengthened reply key), RFC 6560 OTP (`PA-OTP-CHALLENGE`, `PA-OTP-REQUEST`, with its **implicit** tags) and RFC 7751/8129's AD-CAMMAC and authentication indicators — codec and client. The PRF, PRF+ and KRB-FX-CF2 it rests on are in `krb5_crypto.js` |
 | `krb5_ranges.js` | Which BYTES each ASN.1 element occupies — one absolute range per element, and the innermost owner of every byte. What the hex tab colours with |
 | `krb5_field_names.js` | What those elements are CALLED: RFC 4120's field names per structure, and the four-state walk that turns `[APPLICATION 10] → SEQUENCE → [4] → SEQUENCE → [1]` into `AS-REQ → req-body → cname` |
 
@@ -188,6 +189,27 @@ What the api still checks over MS-KKDCP: the payload must be an AS-REQ or a TGS-
 **Web Crypto cannot do most of this.** No MD5, no unpadded CBC, no CTS; Node's OpenSSL 3 has no MD4 or RC4. Hence `krb5_primitives.js`. Since #463 the AES, HMAC and PBKDF2 are `crypto_provider.js`'s as well, so the Kerberos pages derive keys and open tickets on a plain-HTTP origin too, and show no secure-context warning. `require("crypto")` is never used, because browserify substitutes it with a shim that drags in `elliptic` — see `client/CLAUDE.md`.
 
 ---
+
+## FAST armor and a second factor: step 3 of the AS page
+
+**A KDC may refuse a password alone.** iya-sts in product mode answers `KDC_ERR_POLICY` (12) — after the password verified — to anyone who holds an authenticator app. Kerberos carries the code in RFC 6560's `PA-OTP-REQUEST`, and that only exists inside an RFC 6113 FAST tunnel, so step 3 is both. It sits **below** steps 1 and 2 rather than beside them, because steps 1 and 2's buttons are what `tests/kerberos_page_density.js` holds to the first screen. Its two inputs are in step 2: the **Authenticator code** (`#krb_otp_code`) beside the **Password**, which step 3 sends as the OTP PIN.
+
+* **The armor.** An armor ticket is any TGT the client *host* holds — MIT's `kinit -k -t host.keytab` then `kinit -T armor-ccache`. Step 3 takes a host or service keytab (`#krb_fast_keytab`), lists its principals (`#krb_fast_armor_principal`) and makes the AS exchange with its key (`#krb_fast_armor_button`, `common/krb5/krb5_client.js`'s `keytabAsExchange()`, the delegation page's #670). **The keytab and the armor TGT stay in the page's memory**: never in storage, never in the ticket cache, never sent anywhere but as the armor itself; `#krb_fast_armor_status` says what is held. For each request a fresh armor `AP-REQ` is built with a new subkey, and the armor key is `KRB-FX-CF2(subkey, armor TGT session key, "subkeyarmor", "ticketarmor")`.
+* **The challenge.** *Send armored AS-REQ (ask for the challenge)* (`#krb_fast_probe_button`) sends the person's AS-REQ with no padata, its `PA-PAC-REQUEST` inside a `KrbFastReq` (key usage 51) and a req-checksum over the outer body (usage 50). The KDC answers `KDC_ERR_PREAUTH_REQUIRED` **inside** the armor — a `KrbFastResponse` at usage 52 holding `PA-FX-ERROR`, `PA-OTP-CHALLENGE` (its nonce, the token's flags: `collect-pin`, `separate-pin-required`) and `PA-FX-COOKIE`.
+* **The code.** *Send armored AS-REQ with the code* (`#krb_fast_otp_button`) sends `PA-OTP-REQUEST`: the code from `#krb_otp_code` as `otp-value`, the password as `otp-pin`, and the challenge's nonce in a `PA-OTP-ENC-REQUEST` under the armor key at usage 45 — with the cookie echoed. It asks for a fresh challenge first when it holds none less than a minute old. **A code is spent once**: a second attempt with the same one is `KDC_ERR_PREAUTH_FAILED`, and the status line says to wait for the next.
+* **The reply.** An OTP exchange makes the armor key the reply key (RFC 6560 section 3.6), and the KDC strengthens it: the AS-REP opens under `KRB-FX-CF2(strengthen-key, armor key, "strengthenkey", "replykey")`. `krb5_fast.js`'s `openArmoredAsRep()` refuses the ticket unless `KrbFastFinished`'s checksum over it verifies under the armor key (usage 53) and both nonces are the request's. The TGT then goes into **the same ticket cache** step 2 fills, so the TGS page spends it exactly as it would a password's.
+
+**Step 3's panes open everything.** The request and reply panes are handed the armor key, the armor TGT's session key and, for the AS-REP, the strengthened reply key, labelled, so the armored request (`data-section="fast-armored-request"`, with the armor `AP-REQ` and its Authenticator in `fast-armor` and the `KrbFastReq` in `fast-req`), the OTP challenge and request, the `KrbFastResponse` and `KrbFastFinished` and the `EncASRepPart` all show. **The PIN is never drawn**: `otp-pin` is a character count, because on iya-sts it is the account's password. The code is shown; it is spent.
+
+**The `otp` indicator is not visible on the TGT, and cannot be.** iya-sts records RFC 8129's `otp` authentication indicator in an AD-CAMMAC in the TGT's authorization-data, which is sealed under the krbtgt key. It copies the indicator into every service ticket the TGT buys, so it shows (`data-section="authentication-indicators"`, `data-field="authentication-indicator-0"`) wherever such a ticket is opened with its service's key: on the delegation page, the evidence ticket (`#krb_evidence_pane`) and the delegated ticket's trail (`#krb_trail_pane`) are opened with every loaded keytab and draw the indicators under the ticket's summary.
+
+**The click sequence** (bob, on a product-mode iya-sts; the realm, the KDC host and port in Configuration Parameters):
+
+1. Client principal `bob`. Step 1, *Send AS-REQ without pre-authentication* — the salt arrives. Type bob's password in step 2's **Password** (step 2's own button would send it alone, which product refuses with `KDC_ERR_POLICY`).
+2. Step 3: choose the host or service keytab in **Armor keytab** (for example `HTTP/webapp1.example.com`'s), pick its principal, press **Get the armor TGT (kinit -k)**.
+3. Press **Send armored AS-REQ (ask for the challenge)**: the reply pane shows `fx-error` (`KDC_ERR_PREAUTH_REQUIRED`), `otp-challenge` and `fx-cookie`.
+4. Type the authenticator app's current code in step 2's **Authenticator code** and press **Send armored AS-REQ with the code**. `#krb_fast_status` reports the TGT stored; the reply pane shows `fast-finished` with `fast-finished-ok` = `yes` and the `EncASRepPart` opened with *the strengthened reply key*.
+5. On the TGS page, ask for `HTTP/webapp1.example.com` with **Request a service ticket** (`#krb_tgs_button`). On the delegation page, load webapp1's keytab in **Service keytabs** and press **Use as evidence** on bob's ticket in the ticket list: the evidence pane opens it and shows `authentication-indicator-0` = `otp`. Then **Act as this service** with `HTTP/webapp1.example.com` and continue with S4U2Proxy as below.
 
 ## Delegation: four mechanisms, and which attribute decides
 
@@ -231,6 +253,12 @@ For forwarding, the one enforceable control is `NOT_DELEGATED` ("account is sens
 | `pac-requestor-sid` | PAC_REQUESTOR: who asked the KDC for this ticket |
 | `s4u-target`, `s4u-transited-count`, `s4u-transited-0` … `s4u-transited-N` | S4U_DELEGATION_INFO: the bare target, then every transited service, **oldest first** |
 | `ticket-opened`, `pac-absent`, `s4u-absent` | the trail summary's answers when it cannot read a trail |
+| `data-section`: `fast-armored-request`, `fast-armor`, `fast-req`, `fast-response`, `fast-finished`, `fx-error`, `fx-cookie`, `fast-etype-info2`, `otp-challenge`, `otp-request`, `authentication-indicators` | FAST and OTP (the AS page's step 3) and a ticket's authentication indicators |
+| `fast-armor-type`, `fast-req-checksum`, `fast-req-checksum-ok`, `fast-enc-fast-req`, `fast-options`, `fast-realm`, `fast-cname`, `fast-req-nonce` | the armored request, and the `KrbFastReq` inside it |
+| `fast-enc-fast-rep`, `fast-nonce`, `fast-strengthen-key`, `fx-error-code`, `fx-error-text`, `fx-cookie` | the `KrbFastResponse` of an armored reply or error |
+| `fast-finished-time`, `fast-finished-crealm`, `fast-finished-cname`, `fast-finished-ticket-checksum`, `fast-finished-ok` | `KrbFastFinished`, and whether its ticket checksum verified |
+| `otp-nonce`, `otp-service`, `otp-flags`, `otp-format`, `otp-length`, `otp-vendor`, `otp-algorithm`, `otp-token-id`, `otp-value`, `otp-pin`, `otp-enc-data`, `otp-time`, `otp-timestamp` | `PA-OTP-CHALLENGE` and `PA-OTP-REQUEST`; `otp-pin` shows only a character count |
+| `authentication-indicator-0` … `authentication-indicator-N` | RFC 8129 indicators in a ticket's AD-CAMMAC (`otp` after OTP pre-authentication) |
 
 **The demonstration, step by step.** Delegation (`bob` authenticates to webapp1): on the AS page get bob's TGT; on the TGS page get his ticket to `HTTP/webapp1.example.com`. On the delegation page open the keytab fold, load the four services' keytabs, choose `HTTP/webapp1.example.com@<REALM>` and press *Act as this service*; in Ticket Cache & History press *Use as evidence* on bob's ticket to webapp1; name `HTTP/apigw1.example.com` and press S4U2Proxy — the trail shows `s4u-target` apigw1 and `s4u-transited-0` webapp1; press *Continue the chain*, name `HTTP/esb1.example.com`, S4U2Proxy; *Continue the chain*, name `HTTP/sp1.example.com`, S4U2Proxy. The final trail: `s4u-target` = `HTTP/sp1.example.com`, `s4u-transited-0..2` = webapp1, apigw1, esb1. Impersonation (protocol transition): act as apigw1, type `bob` in *Impersonate*, S4U2Self; name esb1, S4U2Proxy; *Continue the chain*; name sp1, S4U2Proxy — transited apigw1, esb1. Unconstrained delegation: with bob's TGT held, *Get a forwarded TGT*, then **As the receiving service, open the KRB-CRED and hold its TGT** (`#krb_forwarded_use_button`, `#krb_forwarded_use_status`): the TGS page can then reach anything as bob.
 
@@ -262,7 +290,7 @@ Most of the twenty-three Kerberos test files — all but the five page tests —
 
 **SPNEGO is now here** and has its own file: `docs/v0.9.5/spnego.md`. It cost what that seam promised — `common/krb5/krb5_spnego.js` holds RFC 4178 and nothing else, `krb5_gss.js` was not touched beyond a comment, and the mock's acceptor performs every Kerberos check it already performed. What was added is two wrappers, a transport, and a sixth page.
 
-**No PKINIT, FAST, NTLM, CredSSP, kadmin or kpasswd.** **No DES** and there never will be: Windows Server 2025 removed it, so it is decode-only, present so a capture from an old estate still renders.
+**FAST and OTP are here, on the AS page only** (step 3, above): the AS exchange is armored, and a TGS request is not — no KDC here asks for an armored one. **No PKINIT, encrypted challenge (`PA-ENCRYPTED-CHALLENGE`), NTLM, CredSSP, kadmin or kpasswd.** **No DES** and there never will be: Windows Server 2025 removed it, so it is decode-only, present so a capture from an old estate still renders.
 
 **No SID filtering across a trust**, which is the control that stops a trusted realm asserting membership of groups in yours. Its absence is stated in the code, in `docs/v0.9.5/mock-sts.md` and here rather than left as a silence.
 
