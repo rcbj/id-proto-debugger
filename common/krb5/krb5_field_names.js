@@ -402,6 +402,23 @@ var TYPES = {
       3: { name: "auth-package" }
     }
   },
+  "PA-S4U-X509-USER": {
+    rfc: "MS-SFU 2.2.2",
+    fields: {
+      0: { name: "user-id", type: "S4UUserID" },
+      1: { name: "checksum", type: "Checksum" }
+    }
+  },
+  "S4UUserID": {
+    rfc: "MS-SFU 2.2.2",
+    fields: {
+      0: { name: "nonce" },
+      1: { name: "cname", type: "PrincipalName" },
+      2: { name: "crealm" },
+      3: { name: "subject-certificate" },
+      4: { name: "options" }
+    }
+  },
   "PA-PAC-OPTIONS": {
     rfc: "MS-SFU 2.2.10",
     fields: {

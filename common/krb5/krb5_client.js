@@ -317,6 +317,9 @@ async function readTgsRep(options) {
     endtime: part.endtime,
     renewTill: part.renewTill,
     encPart: part,
+    // The reply's own padata, unopened: an S4U2Self answered with
+    // PA-S4U-X509-USER carries it here, and checkS4uX509UserReply() reads it.
+    padata: rep.padata || [],
     bytes: replyBytes(rep, plain)
   };
 }
@@ -622,27 +625,185 @@ async function forUserChecksum(sessionKey, userName, userRealm, authPackage) {
   };
 }
 
+// PA-S4U-X509-USER's two key usages ([MS-SFU] 2.2.2): 26 for the request's
+// checksum, and 27 for the reply's when the request asked for it with
+// use-reply-key-usage. Kept here rather than in krb5_crypto.js's KEY_USAGE,
+// which tests/krb5_codec_sync.js holds equal to iya-sts's codec table.
+var S4U_X509_KEY_USAGE = {
+  REQUEST: 26,
+  REPLY: 27
+};
+
+// The checksum over an S4UUserID: the KEY'S OWN required checksum type, which
+// is the whole difference from forUserChecksum() above. An AES256 session key
+// gives hmac-sha1-96-aes256 (16), an RC4 one HMAC-MD5 (-138).
+async function s4uX509UserChecksum(key, usage, userIdRaw) {
+  log.debug("Entering s4uX509UserChecksum(). usage=" + usage);
+  var profile = kcrypto.etypeById(key.etype);
+  var out = {
+    type: profile.checksumType,
+    checksum: await profile.checksum(key.key, usage, userIdRaw)
+  };
+  log.debug("Leaving s4uX509UserChecksum().");
+  return out;
+}
+
+// A PA-S4U-X509-USER for one request. `nonce` MUST be the one the request's
+// body carries, because the KDC compares them; `key` is `{ etype, key }`.
+//
+// THE KEY IS THE TGT'S SESSION KEY, which is what iya-sts verifies with
+// (kerberos/krb5_delegation.ts, verifyS4uX509User()). MIT krb5's client keys
+// it with the TGS-REQ Authenticator's SUBKEY instead, which a KDC reading
+// [MS-SFU] 2.2.2 literally does not accept. This client sends no subkey, so
+// the two readings name the same key here only when no subkey is sent — and
+// that is the case on every page of this debugger.
+async function buildS4uX509User(options) {
+  log.debug("Entering buildS4uX509User().");
+  var opts = options || {};
+  var userIdRaw = msgs.encS4uUserId({
+    nonce: opts.nonce,
+    cname: opts.user || null,
+    crealm: opts.userRealm,
+    certificate: opts.certificate || null,
+    options: opts.options || []
+  });
+  var cksum = await s4uX509UserChecksum(opts.key,
+      S4U_X509_KEY_USAGE.REQUEST, userIdRaw);
+  var value = msgs.encPaS4uX509User({ userIdRaw: userIdRaw, cksum: cksum });
+  log.debug("Leaving buildS4uX509User().");
+  return {
+    value: value,
+    userIdRaw: userIdRaw,
+    options: opts.options || [],
+    cksum: cksum,
+    nonce: opts.nonce
+  };
+}
+
+// What the KDC said back. [MS-SFU] 2.2.2 has it answer a PA-S4U-X509-USER
+// with one of its own in the reply's padata: the S4UUserID byte for byte and
+// a checksum under the same key, at key usage 27 when use-reply-key-usage
+// was set and 26 when it was not. `sent` is buildS4uX509User()'s result.
+// Returns `{ present, ok, sameUserId, checksumOk, usage, why }`.
+async function checkS4uX509UserReply(options) {
+  log.debug("Entering checkS4uX509UserReply().");
+  var opts = options || {};
+  var sent = opts.sent;
+  var pa = (opts.padata || []).filter(function (p) {
+    return p.type === msgs.PA_TYPE.S4U_X509_USER;
+  })[0];
+  if (!pa) {
+    log.debug("Leaving checkS4uX509UserReply(). Absent.");
+    return { present: false, ok: false, sameUserId: false,
+      checksumOk: false, usage: null,
+      why: "the reply carries no PA-S4U-X509-USER" };
+  }
+  var usage = (sent.options || []).indexOf(
+      msgs.S4U_OPTION.USE_REPLY_KEY_USAGE) !== -1 ?
+      S4U_X509_KEY_USAGE.REPLY : S4U_X509_KEY_USAGE.REQUEST;
+  var got;
+  try {
+    got = msgs.readPaS4uX509User(pa.value);
+  } catch (e) {
+    log.debug("Caught in checkS4uX509UserReply(): " + ((e && e.message) ||
+        e));
+    log.debug("Leaving checkS4uX509UserReply(). Unreadable.");
+    return { present: true, ok: false, sameUserId: false, checksumOk: false,
+      usage: usage, why: "the reply's PA-S4U-X509-USER does not decode: " +
+          e.message };
+  }
+  var sameUserId = prim.toHex(got.userIdRaw) === prim.toHex(sent.userIdRaw);
+  var checksumOk = false;
+  try {
+    var profile = kcrypto.etypeById(opts.key.etype);
+    checksumOk = got.cksum.type === profile.checksumType &&
+        await profile.verifyChecksum(opts.key.key, usage, got.userIdRaw,
+            got.cksum.checksum);
+  } catch (e) {
+    log.debug("Caught in checkS4uX509UserReply(): " + ((e && e.message) ||
+        e));
+    checksumOk = false;
+  }
+  var why = !sameUserId ? "the reply's S4UUserID is not the one sent" :
+      !checksumOk ? "its checksum does not verify under the TGT's session " +
+          "key at key usage " + usage : "";
+  log.debug("Leaving checkS4uX509UserReply(). ok=" +
+      (sameUserId && checksumOk));
+  return { present: true, ok: sameUserId && checksumOk,
+    sameUserId: sameUserId, checksumOk: checksumOk, usage: usage, why: why };
+}
+
+// How an S4U2Self request names its user — the page's choice, and this
+// function's `nameWith`:
+//
+//   "for-user"  PA-FOR-USER only ([MS-SFU] 2.2.1), HMAC-MD5 at key usage 17
+//               whatever the key. The default HERE, so every caller written
+//               before PA-S4U-X509-USER existed sends what it always sent.
+//   "x509"      PA-S4U-X509-USER only ([MS-SFU] 2.2.2), the key's own
+//               checksum at key usage 26 and the request's nonce. What a KDC
+//               that refuses HMAC-MD5 accepts — iya-sts in product mode.
+//   "both"      both, as Windows and MIT clients send them. [MS-SFU] 3.2.5.1.2
+//               has the KDC use PA-S4U-X509-USER and ignore PA-FOR-USER, and
+//               iya-sts does, so its HMAC-MD5 is never checked there.
+var S4U_NAME_WITH = ["for-user", "x509", "both"];
+
 // S4U2Self. `tgt` is the SERVICE's own TGT; `user` is who to impersonate.
 async function buildS4u2SelfReq(options) {
   log.debug("Entering buildS4u2SelfReq().");
   var opts = options || {};
   var user = opts.user;
   if (!user || !user.name) {
+    log.debug("Leaving buildS4u2SelfReq(). No user.");
     throw new Error("krb5: S4U2Self needs the user to impersonate (a " +
         "PrincipalName)");
   }
+  var nameWith = opts.nameWith || "for-user";
+  if (S4U_NAME_WITH.indexOf(nameWith) === -1) {
+    log.debug("Leaving buildS4u2SelfReq(). Unknown nameWith.");
+    throw new Error("krb5: S4U2Self names its user with one of " +
+        S4U_NAME_WITH.join(", ") + ", not " + nameWith);
+  }
   var userRealm = opts.userRealm || opts.tgt.realm;
   var authPackage = opts.authPackage || "Kerberos";
-  var forUser = msgs.encPaForUser({
-    userName: user,
-    userRealm: userRealm,
-    cksum: await forUserChecksum(opts.tgt.sessionKey, user, userRealm,
-        authPackage),
-    authPackage: authPackage
-  });
+  var padata = [];
+  if (nameWith !== "x509") {
+    padata.push({
+      type: msgs.PA_TYPE.FOR_USER,
+      value: msgs.encPaForUser({
+        userName: user,
+        userRealm: userRealm,
+        cksum: await forUserChecksum(opts.tgt.sessionKey, user, userRealm,
+            authPackage),
+        authPackage: authPackage
+      })
+    });
+  }
+  // The nonce is chosen HERE when PA-S4U-X509-USER goes out, because the
+  // padata carries it and is checksummed before the body exists. Top bit
+  // clear: [MS-SFU] calls it a UInt32, but MIT krb5 encodes the S4UUserID's
+  // nonce as a signed 32-bit integer, so a value of 2^31 or more would be a
+  // five-byte INTEGER one KDC reads and another refuses.
+  var nonce = opts.nonce;
+  var x509 = null;
+  if (nameWith !== "for-user") {
+    if (nonce === undefined) {
+      nonce = randomNonce() & 0x7fffffff;
+    }
+    x509 = await buildS4uX509User({
+      key: { etype: opts.tgt.etype, key: opts.tgt.sessionKey },
+      nonce: nonce,
+      user: user,
+      userRealm: userRealm,
+      // use-reply-key-usage, as MIT's client sets it: the reply's checksum
+      // is then at key usage 27 and cannot be the request's echoed back.
+      options: opts.s4uOptions || [msgs.S4U_OPTION.USE_REPLY_KEY_USAGE]
+    });
+    padata.push({ type: msgs.PA_TYPE.S4U_X509_USER, value: x509.value });
+  }
 
   // sname is the service ITSELF — that is what makes it S4U2*Self*.
   var built = await buildTgsReq(Object.assign({}, opts, {
+    nonce: nonce,
     sname: opts.sname || opts.tgt.client,
     // Ask for a forwardable ticket: without that flag the result cannot be used
     // as evidence for classic S4U2Proxy, and the KDC only grants it to an
@@ -651,15 +812,15 @@ async function buildS4u2SelfReq(options) {
     // step for an unrelated-looking reason.
     kdcOptions: opts.kdcOptions || [msgs.KDC_OPTION.FORWARDABLE,
         msgs.KDC_OPTION.RENEWABLE],
-    extraPadata: [{
-      type: msgs.PA_TYPE.FOR_USER,
-      value: forUser
-    }].concat(opts.extraPadata || [])
+    extraPadata: padata.concat(opts.extraPadata || [])
   }));
   log.debug("Leaving buildS4u2SelfReq(). impersonating " +
-      msgs.principalToString(user, userRealm));
-  return Object.assign({ impersonating: msgs.principalToString(user,
-      userRealm) }, built);
+      msgs.principalToString(user, userRealm) + " with " + nameWith);
+  return Object.assign({
+    impersonating: msgs.principalToString(user, userRealm),
+    nameWith: nameWith,
+    s4uX509: x509
+  }, built);
 }
 
 // S4U2Proxy. `evidence` is the ticket S4U2Self produced (or one the user
@@ -1146,6 +1307,11 @@ module.exports = {
   readDelegatedCredential: readDelegatedCredential,
   s4uByteArray: s4uByteArray,
   forUserChecksum: forUserChecksum,
+  S4U_X509_KEY_USAGE: S4U_X509_KEY_USAGE,
+  S4U_NAME_WITH: S4U_NAME_WITH,
+  s4uX509UserChecksum: s4uX509UserChecksum,
+  buildS4uX509User: buildS4uX509User,
+  checkS4uX509UserReply: checkS4uX509UserReply,
   readTgsRep: readTgsRep,
   // Exported for tests/krb5_tgs_ap.js, which cannot otherwise check the one
   // thing this does that no KDC worth testing against exercises: the trim. The
