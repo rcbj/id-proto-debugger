@@ -15,7 +15,7 @@
     "@noble/post-quantum": "^0.4.1",
     "@xmldom/xmldom": "^0.9.12",
     "ajv": "8.20.0",
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "body-parser": "^2.4.0",
     "bunyan": "latest",
     "cors": "latest",
