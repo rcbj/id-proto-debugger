@@ -27,7 +27,7 @@
     "@digitalbazaar/eddsa-jcs-2022-cryptosuite": "^1.0.0",
     "@digitalbazaar/eddsa-rdfc-2022-cryptosuite": "^1.3.0",
     "@digitalbazaar/vc-bitstring-status-list": "2.0.1",
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.6",
     "@grpc/proto-loader": "^0.8.1",
     "@mattrglobal/bbs-signatures": "^1.2.0",
     "@mattrglobal/jsonld-signatures-bbs": "^1.2.0",
